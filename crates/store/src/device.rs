@@ -31,7 +31,10 @@ impl DeviceInfo {
             }
             return Ok(info);
         }
-        let info = DeviceInfo { id: new_device_id(), name };
+        let info = DeviceInfo {
+            id: new_device_id(),
+            name,
+        };
         write_json(&path, &info)?;
         Ok(info)
     }
@@ -50,7 +53,10 @@ pub fn computer_name() -> String {
 
     #[link(name = "SystemConfiguration", kind = "framework")]
     unsafe extern "C" {
-        fn SCDynamicStoreCopyComputerName(store: *const std::ffi::c_void, encoding: *mut u32) -> CFStringRef;
+        fn SCDynamicStoreCopyComputerName(
+            store: *const std::ffi::c_void,
+            encoding: *mut u32,
+        ) -> CFStringRef;
     }
     // SAFETY: NULL store is allowed; the result follows the create rule.
     let raw = unsafe { SCDynamicStoreCopyComputerName(std::ptr::null(), std::ptr::null_mut()) };
@@ -59,7 +65,11 @@ pub fn computer_name() -> String {
     }
     let s = unsafe { CFString::wrap_under_create_rule(raw) };
     let name = s.to_string();
-    if name.trim().is_empty() { "Mac".to_string() } else { name }
+    if name.trim().is_empty() {
+        "Mac".to_string()
+    } else {
+        name
+    }
 }
 
 #[cfg(test)]

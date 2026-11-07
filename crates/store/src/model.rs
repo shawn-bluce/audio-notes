@@ -80,7 +80,11 @@ impl EditsFile {
     pub fn speakers(&self) -> an_core::Speakers {
         an_core::Speakers {
             names: self.speaker_names.clone(),
-            me: if self.me.is_empty() { None } else { Some(self.me.clone()) },
+            me: if self.me.is_empty() {
+                None
+            } else {
+                Some(self.me.clone())
+            },
         }
     }
 }
@@ -178,7 +182,8 @@ impl Settings {
     /// default (automation off), never failing the whole file.
     pub fn from_json(bytes: &[u8]) -> Settings {
         let mut s = Settings::default();
-        let Ok(serde_json::Value::Object(map)) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        let Ok(serde_json::Value::Object(map)) = serde_json::from_slice::<serde_json::Value>(bytes)
+        else {
             return s;
         };
         if let Some(serde_json::Value::Bool(b)) = map.get("auto_transcribe") {
@@ -230,7 +235,9 @@ mod tests {
 
     #[test]
     fn meta_tolerates_missing_fields() {
-        let m: Meta = serde_json::from_str(r#"{"title":"x","created_at":"2026-11-06T14:30:12+08:00"}"#).unwrap();
+        let m: Meta =
+            serde_json::from_str(r#"{"title":"x","created_at":"2026-11-06T14:30:12+08:00"}"#)
+                .unwrap();
         assert_eq!(m.title, "x");
         assert_eq!(m.source, Source::Recorded);
         assert!(m.tags.is_empty());
@@ -250,7 +257,10 @@ mod tests {
 
     #[test]
     fn edits_overrides_roundtrip() {
-        let mut e = EditsFile { transcript_run: "r".into(), ..Default::default() };
+        let mut e = EditsFile {
+            transcript_run: "r".into(),
+            ..Default::default()
+        };
         e.overrides.insert(3, "fixed".into());
         let json = serde_json::to_string(&e).unwrap();
         let back: EditsFile = serde_json::from_str(&json).unwrap();
@@ -259,7 +269,10 @@ mod tests {
 
     #[test]
     fn stage_state_lowercase() {
-        let s = Stage { state: StageState::Running, ..Default::default() };
+        let s = Stage {
+            state: StageState::Running,
+            ..Default::default()
+        };
         let v = serde_json::to_value(&s).unwrap();
         assert_eq!(v["state"], "running");
     }

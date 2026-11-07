@@ -13,6 +13,8 @@ pub mod paths;
 mod watch;
 
 pub use device::DeviceInfo;
-pub use library::{CorruptFile, Library, LibraryEvent, Recording, StoreError, StoreResult, TranscriptData, Txn};
+pub use library::{
+    CorruptFile, Library, LibraryEvent, Recording, StoreError, StoreResult, TranscriptData, Txn,
+};
 pub use model::*;
 pub use paths::{LibraryPaths, OpenError};

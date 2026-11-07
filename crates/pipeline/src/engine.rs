@@ -1,0 +1,875 @@
+//! The scheduler and its steps.
+//!
+//! All state lives in each recording's `job.json`; nothing is kept in memory
+//! except which steps are currently in flight. The scheduler thread looks at
+//! the library index, refreshes heartbeats of stages this Mac holds, and
+//! hands every due step (ASR submit, ASR query, LLM call) to a short-lived
+//! worker thread. A worker makes the network call and commits the outcome
+//! in a [`Library::transaction`] that first re-reads `job.json` and drops the
+//! outcome unless the stage is still active, held by this Mac and on the same
+//! `run_id` (the run_id guard). Tests drive the same logic synchronously.
+
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use an_core::summary_input::build_input;
+use an_core::{TranscriptView, validate};
+use an_services::asr::QueryOutcome;
+use an_store::download::ensure_local;
+use an_store::{
+    DeviceInfo, Holder, JobFile, Library, Recording, Stage, StageState, StoreError, SummaryFile,
+    TranscriptFile, Txn,
+};
+use chrono::{DateTime, TimeDelta, Utc};
+
+use crate::rules::{
+    self, HEARTBEAT_EVERY, StageView, has_text, stage_view, summary_rules, transcription_rules,
+    utterances_have_text,
+};
+use crate::services::Services;
+
+/// Waits between ASR submit attempts after retryable failures; once they
+/// run out the stage fails.
+pub const ASR_RETRY_DELAYS: [TimeDelta; 4] = [
+    TimeDelta::seconds(10),
+    TimeDelta::seconds(30),
+    TimeDelta::minutes(2),
+    TimeDelta::minutes(10),
+];
+/// Waits between LLM attempts after retryable failures.
+pub const LLM_RETRY_DELAYS: [TimeDelta; 3] = [
+    TimeDelta::seconds(10),
+    TimeDelta::minutes(1),
+    TimeDelta::minutes(5),
+];
+/// A submitted ASR task not finished after this fails.
+pub const ASR_MAX_PROCESSING: TimeDelta = TimeDelta::hours(6);
+/// How long to wait for iCloud to download evicted audio before submitting.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Upper bound on the scheduler's sleep (also covers heartbeats).
+const MAX_SLEEP: Duration = Duration::from_secs(30);
+/// Lower bound, so a persistent error can't become a busy loop.
+const MIN_SLEEP: Duration = Duration::from_millis(200);
+
+/// Wait between ASR queries, by time since submission (the Go app's
+/// boundaries): 3 s for the first minute, 10 s until 10 minutes, then 30 s.
+pub fn poll_interval(elapsed: TimeDelta) -> TimeDelta {
+    if elapsed < TimeDelta::minutes(1) {
+        TimeDelta::seconds(3)
+    } else if elapsed < TimeDelta::minutes(10) {
+        TimeDelta::seconds(10)
+    } else {
+        TimeDelta::seconds(30)
+    }
+}
+
+/// The two stages the pipeline runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StageKind {
+    Transcription,
+    Summary,
+}
+
+impl StageKind {
+    fn of(self, job: &JobFile) -> &Stage {
+        match self {
+            StageKind::Transcription => &job.transcription,
+            StageKind::Summary => &job.summary,
+        }
+    }
+    fn of_mut(self, job: &mut JobFile) -> &mut Stage {
+        match self {
+            StageKind::Transcription => &mut job.transcription,
+            StageKind::Summary => &mut job.summary,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepKind {
+    Submit,
+    Query,
+    Summarize,
+}
+
+/// One unit of work for a worker.
+struct Step {
+    kind: StepKind,
+    rec: Arc<Recording>,
+    run_id: String,
+}
+
+impl Step {
+    fn stage(&self) -> StageKind {
+        match self.kind {
+            StepKind::Submit | StepKind::Query => StageKind::Transcription,
+            StepKind::Summarize => StageKind::Summary,
+        }
+    }
+    fn key(&self) -> FlightKey {
+        (self.rec.id.clone(), self.stage(), self.run_id.clone())
+    }
+}
+
+/// In-flight steps are keyed per run, so a manual rerun does not have to wait
+/// for a stale call of the previous run (whose result will be discarded).
+type FlightKey = (String, StageKind, String);
+
+enum Msg {
+    Wake,
+    Shutdown,
+}
+
+struct Inner {
+    lib: Arc<Library>,
+    services: Services,
+    me: DeviceInfo,
+    in_flight: Mutex<HashSet<FlightKey>>,
+    /// None for a pipeline driven by hand (tests).
+    tx: Mutex<Option<mpsc::Sender<Msg>>>,
+    stopped: AtomicBool,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// Handle to the processing pipeline. Cheap to clone; all clones drive the
+/// same scheduler.
+#[derive(Clone)]
+pub struct Pipeline {
+    inner: Arc<Inner>,
+}
+
+impl Pipeline {
+    /// Starts the scheduler thread. Stages this Mac was running when the app
+    /// last quit are resumed (a submitted transcription is only queried,
+    /// never resubmitted). Call once at startup, after the library is open.
+    pub fn start(lib: Arc<Library>, services: Services) -> Pipeline {
+        let (tx, rx) = mpsc::channel();
+        let p = Pipeline::build(lib, services, Some(tx));
+        let inner = p.inner.clone();
+        let handle = std::thread::Builder::new()
+            .name("pipeline-scheduler".into())
+            .spawn(move || scheduler_loop(inner, rx))
+            .expect("spawn pipeline scheduler");
+        *p.inner.thread.lock().unwrap() = Some(handle);
+        p
+    }
+
+    /// A pipeline without a scheduler thread, driven by [`Self::run_due`].
+    #[cfg(test)]
+    pub(crate) fn manual(lib: Arc<Library>, services: Services) -> Pipeline {
+        Pipeline::build(lib, services, None)
+    }
+
+    fn build(lib: Arc<Library>, services: Services, tx: Option<mpsc::Sender<Msg>>) -> Pipeline {
+        let me = lib.device().clone();
+        Pipeline {
+            inner: Arc::new(Inner {
+                lib,
+                services,
+                me,
+                in_flight: Mutex::new(HashSet::new()),
+                tx: Mutex::new(tx),
+                stopped: AtomicBool::new(false),
+                thread: Mutex::new(None),
+            }),
+        }
+    }
+
+    pub fn library(&self) -> &Arc<Library> {
+        &self.inner.lib
+    }
+
+    /// This Mac's identity (the library's device).
+    pub fn device(&self) -> &DeviceInfo {
+        &self.inner.me
+    }
+
+    /// The injected clock's time (use it for [`Self::stage_view`]-style
+    /// checks so tests and the app agree).
+    pub fn now(&self) -> DateTime<Utc> {
+        self.inner.services.clock.now()
+    }
+
+    /// How `stage` looks from this Mac right now. Time-dependent (a silent
+    /// holder becomes "interrupted" after 5 minutes): re-evaluate it
+    /// periodically, not only on library events.
+    pub fn stage_view(&self, stage: &Stage) -> StageView {
+        stage_view(stage, &self.inner.me, self.now())
+    }
+
+    /// Why speech recognition can't be started on `rec` now, if it can't.
+    pub fn check_transcription(&self, rec: &Recording) -> Result<(), String> {
+        rules::check_transcription(
+            rec,
+            self.inner.services.asr_key().is_some(),
+            &self.inner.me,
+            self.now(),
+        )
+    }
+
+    /// Why the AI summary can't be started on `rec` now, if it can't.
+    pub fn check_summary(&self, rec: &Recording) -> Result<(), String> {
+        rules::check_summary(
+            rec,
+            self.inner.services.llm_key().is_some(),
+            &self.inner.me,
+            self.now(),
+        )
+    }
+
+    /// Starts (or reruns) speech recognition on this Mac. A rerun deletes the
+    /// summary and resets its stage, in the same transaction. Taking over a
+    /// stage interrupted on another Mac is just a rerun. On refusal returns
+    /// the Chinese reason.
+    pub fn run_transcription(&self, id: &str) -> Result<(), String> {
+        let r = self.inner.start_transcription(id);
+        if r.is_ok() {
+            self.wake();
+        }
+        r
+    }
+
+    /// Saves `context` (the optional background note, ≤1000 chars) on the
+    /// recording and starts (or reruns) the AI summary on this Mac. On
+    /// refusal returns the Chinese reason and changes nothing.
+    pub fn run_summary(&self, id: &str, context: &str) -> Result<(), String> {
+        let r = self.inner.start_summary(id, context);
+        if r.is_ok() {
+            self.wake();
+        }
+        r
+    }
+
+    /// Automation hook: call after a recording was saved or imported on this
+    /// Mac. Starts speech recognition when `auto_transcribe` is on, the
+    /// recording originates from this Mac and an ASR key is configured.
+    /// Never fails; reasons for not starting are only logged.
+    pub fn on_recording_added(&self, id: &str) {
+        let inner = &self.inner;
+        if !inner.lib.settings().auto_transcribe {
+            return;
+        }
+        let Some(rec) = inner.lib.get(id) else {
+            return;
+        };
+        if rec.meta.origin_device != inner.me.id {
+            return;
+        }
+        if inner.services.asr_key().is_none() {
+            log::info!("auto transcription of {id} skipped: no ASR key");
+            return;
+        }
+        match self.run_transcription(id) {
+            Ok(()) => log::info!("auto transcription of {id} started"),
+            Err(e) => log::info!("auto transcription of {id} not started: {e}"),
+        }
+    }
+
+    /// Makes the scheduler look for work now.
+    pub fn wake(&self) {
+        if let Some(tx) = self.inner.tx.lock().unwrap().as_ref() {
+            let _ = tx.send(Msg::Wake);
+        }
+    }
+
+    /// Stops the scheduler thread (waits for it, not for in-flight workers:
+    /// those finish their call and commit on their own). Active stages stay
+    /// in job.json and resume at next start.
+    pub fn shutdown(&self) {
+        self.inner.stopped.store(true, Ordering::SeqCst);
+        if let Some(tx) = self.inner.tx.lock().unwrap().take() {
+            let _ = tx.send(Msg::Shutdown);
+        }
+        let handle = self.inner.thread.lock().unwrap().take();
+        if let Some(h) = handle {
+            let _ = h.join();
+        }
+    }
+
+    /// One scheduler pass done inline: refresh heartbeats, then run every
+    /// due step to completion on this thread. Returns how many steps ran.
+    #[cfg(test)]
+    pub(crate) fn run_due(&self) -> usize {
+        let plan = self.inner.plan();
+        self.inner.refresh_heartbeats(&plan.heartbeats);
+        let n = plan.steps.len();
+        for step in plan.steps {
+            self.inner.execute(step);
+        }
+        n
+    }
+}
+
+/// What one scheduler pass found.
+struct Plan {
+    heartbeats: Vec<(String, StageKind, String)>,
+    steps: Vec<Step>,
+    next_wake: Option<DateTime<Utc>>,
+}
+
+fn scheduler_loop(inner: Arc<Inner>, rx: mpsc::Receiver<Msg>) {
+    log::info!("pipeline scheduler started on {}", inner.me.name);
+    loop {
+        if inner.stopped.load(Ordering::SeqCst) {
+            break;
+        }
+        let plan = inner.plan();
+        inner.refresh_heartbeats(&plan.heartbeats);
+        for step in plan.steps {
+            let key = step.key();
+            if !inner.in_flight.lock().unwrap().insert(key.clone()) {
+                continue;
+            }
+            let worker = inner.clone();
+            let spawned = std::thread::Builder::new()
+                .name("pipeline-worker".into())
+                .spawn(move || {
+                    worker.execute(step);
+                    worker.in_flight.lock().unwrap().remove(&key);
+                    if let Some(tx) = worker.tx.lock().unwrap().as_ref() {
+                        let _ = tx.send(Msg::Wake);
+                    }
+                });
+            if let Err(e) = spawned {
+                log::error!("spawn pipeline worker: {e}");
+            }
+        }
+        let now = inner.services.clock.now();
+        let sleep = plan
+            .next_wake
+            .map(|t| (t - now).to_std().unwrap_or(Duration::ZERO))
+            .unwrap_or(MAX_SLEEP)
+            .clamp(MIN_SLEEP, MAX_SLEEP);
+        match rx.recv_timeout(sleep) {
+            Ok(Msg::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Ok(Msg::Wake) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        // Coalesce a burst of wakes into one pass.
+        while let Ok(m) = rx.try_recv() {
+            if let Msg::Shutdown = m {
+                return;
+            }
+        }
+    }
+    log::info!("pipeline scheduler stopped");
+}
+
+/// A fresh run of a stage held by `me`.
+fn new_stage(me: &DeviceInfo, now: DateTime<Utc>) -> Stage {
+    Stage {
+        state: StageState::Running,
+        error: String::new(),
+        run_id: new_id(),
+        holder: Some(Holder {
+            device_id: me.id.clone(),
+            device_name: me.name.clone(),
+        }),
+        heartbeat_at: Some(now),
+        attempts: 0,
+        next_at: None,
+        task_id: String::new(),
+        submitted_at: None,
+    }
+}
+
+/// 16 random hex digits.
+fn new_id() -> String {
+    use rand::Rng;
+    let b: [u8; 8] = rand::thread_rng().r#gen();
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// A random UUIDv4, the shape the ASR API recommends for its request id.
+fn new_task_id() -> String {
+    use rand::Rng;
+    let mut b: [u8; 16] = rand::thread_rng().r#gen();
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    )
+}
+
+/// The summary's title as a recording title: one line, trimmed, ≤200 chars.
+fn retitle(raw: &str) -> String {
+    let one_line = raw
+        .split(char::is_control)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    validate::clamp_title(&one_line)
+}
+
+fn refusal(e: StoreError) -> String {
+    match e {
+        StoreError::Invalid(m) => m,
+        e => e.to_string(),
+    }
+}
+
+/// How a step ended, to be committed.
+enum Outcome {
+    Fail(String),
+    Submitted {
+        task_id: String,
+    },
+    SubmitError(an_services::asr::AsrError),
+    Polled(Result<QueryOutcome, an_services::asr::AsrError>),
+    Summarized {
+        outcome: an_services::llm::SummaryOutcome,
+        transcript_run: String,
+    },
+    SummaryError(an_services::llm::LlmError),
+}
+
+impl Inner {
+    fn now(&self) -> DateTime<Utc> {
+        self.services.clock.now()
+    }
+
+    fn holds(&self, stage: &Stage) -> bool {
+        stage.state.is_active()
+            && stage
+                .holder
+                .as_ref()
+                .is_some_and(|h| h.device_id == self.me.id)
+    }
+
+    // ----- starting -----
+
+    fn start_transcription(&self, id: &str) -> Result<(), String> {
+        let now = self.now();
+        let key = self.services.asr_key().is_some();
+        self.lib
+            .transaction(id, |t| {
+                let mut job = t.read_job()?;
+                transcription_rules(&job, key, &self.me, now).map_err(StoreError::Invalid)?;
+                job.transcription = new_stage(&self.me, now);
+                // The summary described the old transcript.
+                job.summary = Stage::default();
+                t.write_job(&job)?;
+                t.remove_summary()?;
+                log::info!(
+                    "transcription of {id} started, run {}",
+                    job.transcription.run_id
+                );
+                Ok(())
+            })
+            .map_err(refusal)
+    }
+
+    fn start_summary(&self, id: &str, context: &str) -> Result<(), String> {
+        let context = validate::summary_context(context).map_err(|e| e.to_string())?;
+        let now = self.now();
+        let key = self.services.llm_key().is_some();
+        self.lib
+            .transaction(id, |t| {
+                let mut job = t.read_job()?;
+                let run = &job.transcription.run_id;
+                let text = match t.read_transcript()? {
+                    Some(tr) if !run.is_empty() && tr.run_id == *run => {
+                        let edits = t.read_edits()?;
+                        let edits = if edits.transcript_run == *run {
+                            edits
+                        } else {
+                            Default::default()
+                        };
+                        !TranscriptView::new(&tr.utterances, &edits.speakers(), &edits.overrides)
+                            .is_empty()
+                    }
+                    _ => false,
+                };
+                summary_rules(&job, text, key, &self.me, now).map_err(StoreError::Invalid)?;
+                let mut meta = t.read_meta()?;
+                if meta.summary_context != context {
+                    meta.summary_context = context.clone();
+                    t.write_meta(&meta)?;
+                }
+                job.summary = new_stage(&self.me, now);
+                t.write_job(&job)?;
+                log::info!("summary of {id} started, run {}", job.summary.run_id);
+                Ok(())
+            })
+            .map_err(refusal)
+    }
+
+    // ----- scheduling -----
+
+    fn plan(&self) -> Plan {
+        let now = self.now();
+        let in_flight = self.in_flight.lock().unwrap().clone();
+        let mut plan = Plan {
+            heartbeats: Vec::new(),
+            steps: Vec::new(),
+            next_wake: None,
+        };
+        let wake_at = |t: DateTime<Utc>, plan: &mut Plan| {
+            plan.next_wake = Some(plan.next_wake.map_or(t, |w| w.min(t)));
+        };
+        for rec in self.lib.list() {
+            for kind in [StageKind::Transcription, StageKind::Summary] {
+                let stage = kind.of(&rec.job);
+                if !self.holds(stage) || stage.run_id.is_empty() {
+                    continue;
+                }
+                let hb_due = stage.heartbeat_at.map_or(now, |hb| hb + HEARTBEAT_EVERY);
+                if hb_due <= now {
+                    plan.heartbeats
+                        .push((rec.id.clone(), kind, stage.run_id.clone()));
+                    wake_at(now + HEARTBEAT_EVERY, &mut plan);
+                } else {
+                    wake_at(hb_due, &mut plan);
+                }
+                if in_flight.contains(&(rec.id.clone(), kind, stage.run_id.clone())) {
+                    continue;
+                }
+                let due = stage.next_at.unwrap_or(now);
+                if due > now {
+                    wake_at(due, &mut plan);
+                    continue;
+                }
+                let step_kind = match kind {
+                    StageKind::Transcription if stage.task_id.is_empty() => StepKind::Submit,
+                    StageKind::Transcription => StepKind::Query,
+                    StageKind::Summary => StepKind::Summarize,
+                };
+                plan.steps.push(Step {
+                    kind: step_kind,
+                    rec: rec.clone(),
+                    run_id: stage.run_id.clone(),
+                });
+            }
+        }
+        plan
+    }
+
+    fn refresh_heartbeats(&self, list: &[(String, StageKind, String)]) {
+        for (id, kind, run_id) in list {
+            let now = self.now();
+            let r = self.commit(id, *kind, run_id, |_, job| {
+                kind.of_mut(job).heartbeat_at = Some(now);
+                Ok(())
+            });
+            if let Err(e) = r {
+                log::warn!("heartbeat of {id}: {e}");
+            }
+        }
+    }
+
+    /// The run_id guard: inside a transaction, re-reads job.json and calls
+    /// `f` only if stage `kind` is still active, held by this Mac and on
+    /// `run_id`; then writes job.json. Returns whether `f` ran. A deleted
+    /// recording (NotFound) is a silent discard: nothing is recreated.
+    fn commit(
+        &self,
+        id: &str,
+        kind: StageKind,
+        run_id: &str,
+        f: impl FnOnce(&Txn, &mut JobFile) -> Result<(), StoreError>,
+    ) -> Result<bool, StoreError> {
+        let r = self.lib.transaction(id, |t| {
+            let mut job = t.read_job()?;
+            let stage = kind.of(&job);
+            if stage.run_id != run_id || !self.holds(stage) {
+                log::info!("{kind:?} result for {id} run {run_id} is stale; discarded");
+                return Ok(false);
+            }
+            f(t, &mut job)?;
+            t.write_job(&job)?;
+            Ok(true)
+        });
+        match r {
+            Err(StoreError::NotFound) => {
+                log::info!("{kind:?} result for {id}: recording deleted; discarded");
+                Ok(false)
+            }
+            r => r,
+        }
+    }
+
+    // ----- executing -----
+
+    fn execute(&self, step: Step) {
+        let outcome = match step.kind {
+            StepKind::Submit => self.submit(&step),
+            StepKind::Query => self.query(&step),
+            StepKind::Summarize => self.summarize(&step),
+        };
+        if let Err(e) = self.apply(&step, outcome) {
+            log::error!("commit {:?} for {}: {e}", step.kind, step.rec.id);
+        }
+    }
+
+    fn submit(&self, step: &Step) -> Outcome {
+        let Some(audio) = step.rec.audio.clone() else {
+            return Outcome::Fail("找不到音频文件".into());
+        };
+        if let Err(e) = ensure_local(&audio, DOWNLOAD_TIMEOUT) {
+            let msg = if e.starts_with("音频") {
+                e
+            } else {
+                format!("音频无法下载：{e}")
+            };
+            return Outcome::Fail(msg);
+        }
+        let Some(key) = self.services.asr_key() else {
+            return Outcome::Fail("请先在设置里填写语音识别（豆包）API Key".into());
+        };
+        // The hotwords as they are now: an edit applies to the next
+        // submission, retries included.
+        let hotwords = self.lib.hotwords();
+        let task_id = new_task_id();
+        match self.services.asr.submit(&key, &task_id, &audio, &hotwords) {
+            Ok(()) => {
+                log::info!(
+                    "transcription of {} submitted as {task_id} ({} hotwords)",
+                    step.rec.id,
+                    hotwords.len()
+                );
+                Outcome::Submitted { task_id }
+            }
+            Err(e) => Outcome::SubmitError(e),
+        }
+    }
+
+    fn query(&self, step: &Step) -> Outcome {
+        let Some(key) = self.services.asr_key() else {
+            return Outcome::Fail("请先在设置里填写语音识别（豆包）API Key".into());
+        };
+        Outcome::Polled(
+            self.services
+                .asr
+                .query(&key, &step.rec.job.transcription.task_id),
+        )
+    }
+
+    fn summarize(&self, step: &Step) -> Outcome {
+        let rec = &step.rec;
+        let Some(tr) = rec
+            .transcript
+            .as_ref()
+            .filter(|_| rec.job.transcription.state == StageState::Done)
+        else {
+            return Outcome::Fail("没有可总结的文字".into());
+        };
+        if !has_text(rec) {
+            return Outcome::Fail("没有可总结的文字".into());
+        }
+        let view = TranscriptView::new(&tr.utterances, &rec.edits.speakers(), &rec.edits.overrides);
+        let input = build_input(
+            &rec.created_local(),
+            i64::try_from(rec.meta.duration_ms).unwrap_or(i64::MAX),
+            &rec.meta.summary_context,
+            &view,
+        );
+        let Some(key) = self.services.llm_key() else {
+            return Outcome::Fail("请先在设置里填写 DeepSeek API Key".into());
+        };
+        let settings = self.lib.settings();
+        match self
+            .services
+            .llm
+            .summarize(&key, &settings.model, &settings.effort, &input)
+        {
+            Ok(outcome) => Outcome::Summarized {
+                outcome,
+                transcript_run: tr.run_id.clone(),
+            },
+            Err(e) => Outcome::SummaryError(e),
+        }
+    }
+
+    fn apply(&self, step: &Step, outcome: Outcome) -> Result<bool, StoreError> {
+        let id = step.rec.id.as_str();
+        let kind = step.stage();
+        let run = step.run_id.as_str();
+        let now = self.now();
+        let fail = |msg: String| {
+            move |_: &Txn, job: &mut JobFile| {
+                log::warn!("{kind:?} of {id} failed: {msg}");
+                let s = kind.of_mut(job);
+                s.state = StageState::Failed;
+                s.error = msg;
+                s.next_at = None;
+                Ok(())
+            }
+        };
+        match outcome {
+            Outcome::Fail(msg) => self.commit(id, kind, run, fail(msg)),
+            Outcome::Submitted { task_id } => self.commit(id, kind, run, |_, job| {
+                let s = &mut job.transcription;
+                s.task_id = task_id;
+                s.submitted_at = Some(now);
+                s.next_at = Some(now + poll_interval(TimeDelta::zero()));
+                s.error.clear();
+                Ok(())
+            }),
+            Outcome::SubmitError(e) => {
+                let attempts = step.rec.job.transcription.attempts as usize;
+                if e.is_retryable() && attempts < ASR_RETRY_DELAYS.len() {
+                    let delay = ASR_RETRY_DELAYS[attempts];
+                    log::warn!("transcription submit of {id} failed, retry in {delay}: {e}");
+                    self.commit(id, kind, run, |_, job| {
+                        let s = &mut job.transcription;
+                        s.attempts = s.attempts.max(attempts as u32) + 1;
+                        s.next_at = Some(now + delay);
+                        s.error = e.to_string();
+                        Ok(())
+                    })
+                } else {
+                    self.commit(id, kind, run, fail(e.to_string()))
+                }
+            }
+            Outcome::Polled(result) => {
+                let task_id = step.rec.job.transcription.task_id.clone();
+                let pending = match &result {
+                    Ok(QueryOutcome::Pending) => Some(String::new()),
+                    Err(e) if e.is_retryable() => {
+                        log::warn!("transcription query of {id} failed, will poll again: {e}");
+                        Some(e.to_string())
+                    }
+                    _ => None,
+                };
+                if let Some(err) = pending {
+                    return self.commit(id, kind, run, |_, job| {
+                        let s = &mut job.transcription;
+                        if s.task_id != task_id {
+                            return Ok(());
+                        }
+                        let elapsed = s.submitted_at.map_or(TimeDelta::zero(), |at| now - at);
+                        if elapsed > ASR_MAX_PROCESSING {
+                            log::warn!("transcription of {id} timed out");
+                            s.state = StageState::Failed;
+                            s.error = "识别超时：6 小时内没有完成".into();
+                            s.next_at = None;
+                        } else {
+                            s.next_at = Some(now + poll_interval(elapsed));
+                            s.error = err;
+                        }
+                        Ok(())
+                    });
+                }
+                let (utterances, text, raw, duration) = match result {
+                    Ok(QueryOutcome::Done(t)) => (t.utterances, t.text, t.raw, t.duration_ms),
+                    Ok(QueryOutcome::Silent { raw }) => (Vec::new(), String::new(), raw, None),
+                    Err(e) => return self.commit(id, kind, run, fail(e.to_string())),
+                    Ok(QueryOutcome::Pending) => unreachable!(),
+                };
+                self.commit(id, kind, run, |t, job| {
+                    if job.transcription.task_id != task_id {
+                        return Ok(());
+                    }
+                    let speech = utterances_have_text(&utterances);
+                    let n = utterances.len();
+                    t.write_transcript(&TranscriptFile {
+                        run_id: run.to_string(),
+                        utterances,
+                        text,
+                        raw,
+                    })?;
+                    let s = &mut job.transcription;
+                    s.state = StageState::Done;
+                    s.error.clear();
+                    s.next_at = None;
+                    log::info!("transcription of {id} done: {n} utterances");
+                    let mut meta = t.read_meta()?;
+                    if meta.duration_ms == 0
+                        && let Some(d) = duration.filter(|d| *d > 0)
+                    {
+                        meta.duration_ms = d as u64;
+                        t.write_meta(&meta)?;
+                    }
+                    self.maybe_auto_summarize(id, &meta.origin_device, speech, job, now);
+                    Ok(())
+                })
+            }
+            Outcome::Summarized {
+                outcome,
+                transcript_run,
+            } => self
+                .commit(id, kind, run, |t, job| {
+                    if job.transcription.state != StageState::Done
+                        || job.transcription.run_id != transcript_run
+                    {
+                        log::info!("summary of {id} was for an old transcript; discarded");
+                        return Err(StoreError::Stale);
+                    }
+                    let title = retitle(&outcome.summary.title);
+                    t.write_summary(&SummaryFile {
+                        summary: outcome.summary,
+                        model: outcome.model,
+                        transcript_run,
+                        run_id: run.to_string(),
+                        created_at: Some(now),
+                    })?;
+                    let mut meta = t.read_meta()?;
+                    if !meta.title_manual && !title.is_empty() && meta.title != title {
+                        meta.title = title;
+                        t.write_meta(&meta)?;
+                    }
+                    let s = &mut job.summary;
+                    s.state = StageState::Done;
+                    s.error.clear();
+                    s.next_at = None;
+                    log::info!("summary of {id} done");
+                    Ok(())
+                })
+                .or_else(|e| match e {
+                    StoreError::Stale => Ok(false),
+                    e => Err(e),
+                }),
+            Outcome::SummaryError(e) => {
+                let attempts = step.rec.job.summary.attempts as usize;
+                if e.is_retryable() && attempts < LLM_RETRY_DELAYS.len() {
+                    let delay = LLM_RETRY_DELAYS[attempts];
+                    log::warn!("summary of {id} failed, retry in {delay}: {e}");
+                    self.commit(id, kind, run, |_, job| {
+                        let s = &mut job.summary;
+                        s.attempts = s.attempts.max(attempts as u32) + 1;
+                        s.next_at = Some(now + delay);
+                        s.error = e.to_string();
+                        Ok(())
+                    })
+                } else {
+                    self.commit(id, kind, run, fail(e.to_string()))
+                }
+            }
+        }
+    }
+
+    /// Automation after a successful transcription (inside its commit):
+    /// start the summary when `auto_summarize` is on, the recording
+    /// originates from this Mac, there is speech and a DeepSeek key.
+    fn maybe_auto_summarize(
+        &self,
+        id: &str,
+        origin: &str,
+        speech: bool,
+        job: &mut JobFile,
+        now: DateTime<Utc>,
+    ) {
+        if !self.lib.settings().auto_summarize || origin != self.me.id || !speech {
+            return;
+        }
+        if self.services.llm_key().is_none() {
+            log::info!("auto summary of {id} skipped: no DeepSeek key");
+            return;
+        }
+        if stage_view(&job.summary, &self.me, now).is_active() {
+            return;
+        }
+        job.summary = new_stage(&self.me, now);
+        log::info!("auto summary of {id} started, run {}", job.summary.run_id);
+    }
+}

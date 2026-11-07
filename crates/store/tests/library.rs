@@ -5,7 +5,10 @@ use std::time::{Duration, Instant, SystemTime};
 use an_store::*;
 
 fn device(id: &str) -> DeviceInfo {
-    DeviceInfo { id: id.into(), name: format!("Mac {id}") }
+    DeviceInfo {
+        id: id.into(),
+        name: format!("Mac {id}"),
+    }
 }
 
 fn open(root: &Path, dev: &str) -> std::sync::Arc<Library> {
@@ -33,12 +36,17 @@ fn create_list_and_folder_layout() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = open(&tmp.path().join("lib"), "A");
     let src = audio_file(tmp.path());
-    let id = lib.create_recording(&src, "M4A", meta("录音 1"), false).unwrap();
+    let id = lib
+        .create_recording(&src, "M4A", meta("录音 1"), false)
+        .unwrap();
     assert!(src.exists(), "copy keeps the source");
     let rec = lib.get(&id).unwrap();
     assert_eq!(rec.meta.title, "录音 1");
     assert_eq!(rec.meta.origin_device, "A");
-    assert_eq!(rec.audio.as_ref().unwrap().file_name().unwrap(), "audio.m4a");
+    assert_eq!(
+        rec.audio.as_ref().unwrap().file_name().unwrap(),
+        "audio.m4a"
+    );
     assert!(!rec.dir.join(".owner").exists());
     assert_eq!(rec.job, JobFile::default());
     assert_eq!(lib.list().len(), 1);
@@ -71,7 +79,9 @@ fn move_source_removes_it() {
 fn rename_keeps_folder_name() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = open(&tmp.path().join("lib"), "A");
-    let id = lib.create_recording(&audio_file(tmp.path()), "m4a", meta("x"), false).unwrap();
+    let id = lib
+        .create_recording(&audio_file(tmp.path()), "m4a", meta("x"), false)
+        .unwrap();
     lib.update_meta(&id, |m| {
         m.title = "周会".into();
         m.title_manual = true;
@@ -88,7 +98,9 @@ fn rename_keeps_folder_name() {
 fn update_meta_validation_error_keeps_file() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = open(&tmp.path().join("lib"), "A");
-    let id = lib.create_recording(&audio_file(tmp.path()), "m4a", meta("orig"), false).unwrap();
+    let id = lib
+        .create_recording(&audio_file(tmp.path()), "m4a", meta("orig"), false)
+        .unwrap();
     let r = lib.update_meta(&id, |_| Err("标题不能为空".into()));
     assert!(matches!(r, Err(StoreError::Invalid(_))));
     assert_eq!(lib.get(&id).unwrap().meta.title, "orig");
@@ -98,7 +110,9 @@ fn update_meta_validation_error_keeps_file() {
 fn delete_removes_folder_and_writes_do_not_resurrect() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = open(&tmp.path().join("lib"), "A");
-    let id = lib.create_recording(&audio_file(tmp.path()), "m4a", meta("x"), false).unwrap();
+    let id = lib
+        .create_recording(&audio_file(tmp.path()), "m4a", meta("x"), false)
+        .unwrap();
     let dir = lib.get(&id).unwrap().dir.clone();
     lib.delete(&id).unwrap();
     assert!(!dir.exists());
@@ -116,7 +130,12 @@ fn set_done_transcription(lib: &Library, id: &str, run: &str) {
         t.write_job(&j)?;
         t.write_transcript(&TranscriptFile {
             run_id: run.into(),
-            utterances: vec![an_core::Utterance { start_ms: 0, end_ms: 1000, speaker: "1".into(), text: "你好".into() }],
+            utterances: vec![an_core::Utterance {
+                start_ms: 0,
+                end_ms: 1000,
+                speaker: "1".into(),
+                text: "你好".into(),
+            }],
             text: "你好".into(),
             raw: serde_json::json!({"x":1}),
         })
@@ -128,7 +147,9 @@ fn set_done_transcription(lib: &Library, id: &str, run: &str) {
 fn edits_apply_only_to_their_run() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = open(&tmp.path().join("lib"), "A");
-    let id = lib.create_recording(&audio_file(tmp.path()), "m4a", meta("x"), false).unwrap();
+    let id = lib
+        .create_recording(&audio_file(tmp.path()), "m4a", meta("x"), false)
+        .unwrap();
     // Editing before transcription is refused.
     assert!(lib.update_edits(&id, |_| Ok(())).is_err());
     set_done_transcription(&lib, &id, "r1");
@@ -162,7 +183,9 @@ fn edits_apply_only_to_their_run() {
 fn summary_visible_only_for_current_runs() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = open(&tmp.path().join("lib"), "A");
-    let id = lib.create_recording(&audio_file(tmp.path()), "m4a", meta("x"), false).unwrap();
+    let id = lib
+        .create_recording(&audio_file(tmp.path()), "m4a", meta("x"), false)
+        .unwrap();
     set_done_transcription(&lib, &id, "r1");
     lib.transaction(&id, |t| {
         let mut j = t.read_job()?;
@@ -170,7 +193,10 @@ fn summary_visible_only_for_current_runs() {
         j.summary.run_id = "s1".into();
         t.write_job(&j)?;
         t.write_summary(&SummaryFile {
-            summary: an_core::Summary { title: "T".into(), ..Default::default() },
+            summary: an_core::Summary {
+                title: "T".into(),
+                ..Default::default()
+            },
             model: "m".into(),
             transcript_run: "r1".into(),
             run_id: "s1".into(),
@@ -178,7 +204,16 @@ fn summary_visible_only_for_current_runs() {
         })
     })
     .unwrap();
-    assert_eq!(lib.get(&id).unwrap().summary.as_ref().unwrap().summary.title, "T");
+    assert_eq!(
+        lib.get(&id)
+            .unwrap()
+            .summary
+            .as_ref()
+            .unwrap()
+            .summary
+            .title,
+        "T"
+    );
     lib.transaction(&id, |t| {
         let mut j = t.read_job()?;
         j.summary.run_id = "s2".into();
@@ -196,8 +231,12 @@ fn scan_merges_conflicts_and_flags_corrupt() {
     let id_bad;
     {
         let lib = open(&root, "A");
-        id_ok = lib.create_recording(&audio_file(tmp.path()), "m4a", meta("old"), false).unwrap();
-        id_bad = lib.create_recording(&audio_file(tmp.path()), "m4a", meta("bad"), false).unwrap();
+        id_ok = lib
+            .create_recording(&audio_file(tmp.path()), "m4a", meta("old"), false)
+            .unwrap();
+        id_bad = lib
+            .create_recording(&audio_file(tmp.path()), "m4a", meta("bad"), false)
+            .unwrap();
     }
     let rec_dir = root.join("recordings");
     // Conflict copy with newer mtime and different tags.
@@ -215,7 +254,11 @@ fn scan_merges_conflicts_and_flags_corrupt() {
     // Corrupt meta in the other.
     fs::write(rec_dir.join(&id_bad).join("meta.json"), b"{not json").unwrap();
     // A leftover temp file.
-    fs::write(rec_dir.join(&id_ok).join(".meta.json.tmp-0000beef"), b"half").unwrap();
+    fs::write(
+        rec_dir.join(&id_ok).join(".meta.json.tmp-0000beef"),
+        b"half",
+    )
+    .unwrap();
     fs::File::options()
         .write(true)
         .open(rec_dir.join(&id_ok).join(".meta.json.tmp-0000beef"))
@@ -227,7 +270,12 @@ fn scan_merges_conflicts_and_flags_corrupt() {
     let ok = lib.get(&id_ok).unwrap();
     assert_eq!(ok.meta.tags, vec!["新"]);
     assert!(!copy.exists());
-    assert!(!rec_dir.join(&id_ok).join(".meta.json.tmp-0000beef").exists());
+    assert!(
+        !rec_dir
+            .join(&id_ok)
+            .join(".meta.json.tmp-0000beef")
+            .exists()
+    );
     assert!(!ok.is_corrupt());
     let bad = lib.get(&id_bad).unwrap();
     assert!(bad.is_corrupt());
@@ -249,7 +297,12 @@ fn orphan_folders_are_cleaned_only_by_their_owner_after_an_hour() {
         fs::write(d.join(".owner"), owner).unwrap();
         fs::write(d.join("audio.m4a"), b"x").unwrap();
         for f in [".owner", "audio.m4a"] {
-            fs::File::options().write(true).open(d.join(f)).unwrap().set_modified(t).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(d.join(f))
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
         }
         d
     };
@@ -268,7 +321,10 @@ fn settings_and_hotwords_roundtrip() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = open(&tmp.path().join("lib"), "A");
     assert_eq!(lib.settings(), Settings::default());
-    let s = Settings { auto_transcribe: true, ..Default::default() };
+    let s = Settings {
+        auto_transcribe: true,
+        ..Default::default()
+    };
     lib.set_settings(&s).unwrap();
     assert!(lib.settings().auto_transcribe);
     lib.set_hotwords(&["鲲穹".into(), "栖梧".into()]).unwrap();
@@ -288,7 +344,9 @@ fn watcher_sees_other_writer() {
     // "Mac B" is a second library instance on the same folder.
     let b = open(&root, "B");
     std::thread::sleep(Duration::from_millis(200));
-    let id = b.create_recording(&audio_file(tmp.path()), "m4a", meta("from B"), false).unwrap();
+    let id = b
+        .create_recording(&audio_file(tmp.path()), "m4a", meta("from B"), false)
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut seen = false;
     while Instant::now() < deadline {

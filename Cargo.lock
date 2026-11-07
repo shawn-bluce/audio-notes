@@ -556,10 +556,14 @@ name = "audio-notes"
 version = "0.1.0"
 dependencies = [
  "an-core",
+ "an-pipeline",
+ "an-recorder",
  "an-store",
  "anyhow",
  "async-channel",
  "chrono",
+ "core-foundation 0.10.1",
+ "dispatch2",
  "gpui-kit",
  "log",
  "objc2 0.6.5",
@@ -1373,6 +1377,7 @@ checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
 ]
 

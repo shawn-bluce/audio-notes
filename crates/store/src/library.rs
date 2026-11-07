@@ -170,7 +170,12 @@ impl Library {
     /// All recordings, newest first.
     pub fn list(&self) -> Vec<Arc<Recording>> {
         let mut v: Vec<_> = self.index.read().unwrap().values().cloned().collect();
-        v.sort_by(|a, b| b.meta.created_at.cmp(&a.meta.created_at).then_with(|| b.id.cmp(&a.id)));
+        v.sort_by(|a, b| {
+            b.meta
+                .created_at
+                .cmp(&a.meta.created_at)
+                .then_with(|| b.id.cmp(&a.id))
+        });
         v
     }
 
@@ -204,7 +209,11 @@ impl Library {
         }
         let old: Vec<String> = {
             let mut idx = self.index.write().unwrap();
-            let old = idx.keys().filter(|k| !found.contains_key(*k)).cloned().collect();
+            let old = idx
+                .keys()
+                .filter(|k| !found.contains_key(*k))
+                .cloned()
+                .collect();
             *idx = found.clone();
             old
         };
@@ -218,7 +227,11 @@ impl Library {
 
     /// Re-reads one recording folder and publishes the change.
     pub fn reload(&self, id: &str) {
-        let rec = if self.paths.recording(id).is_dir() { self.load_dir(id) } else { None };
+        let rec = if self.paths.recording(id).is_dir() {
+            self.load_dir(id)
+        } else {
+            None
+        };
         let mut idx = self.index.write().unwrap();
         match rec {
             Some(rec) => {
@@ -279,12 +292,22 @@ impl Library {
             Ok(Some(m)) => m,
             Ok(None) => return None,
             Err(e) => {
-                corrupt.push(CorruptFile { path: meta_path.clone(), error: e });
-                Meta { title: id.to_string(), created_at: created_from_id(id), ..Default::default() }
+                corrupt.push(CorruptFile {
+                    path: meta_path.clone(),
+                    error: e,
+                });
+                Meta {
+                    title: id.to_string(),
+                    created_at: created_from_id(id),
+                    ..Default::default()
+                }
             }
         };
         let job = read_json::<JobFile>(&dir.join(JOB)).unwrap_or_else(|e| {
-            corrupt.push(CorruptFile { path: dir.join(JOB), error: e });
+            corrupt.push(CorruptFile {
+                path: dir.join(JOB),
+                error: e,
+            });
             None
         });
         let job = job.unwrap_or_default();
@@ -293,7 +316,10 @@ impl Library {
             Ok(Some(t)) if !run.is_empty() && t.run_id == *run => Some(Arc::new(t)),
             Ok(_) => None,
             Err(e) => {
-                corrupt.push(CorruptFile { path: dir.join(TRANSCRIPT), error: e });
+                corrupt.push(CorruptFile {
+                    path: dir.join(TRANSCRIPT),
+                    error: e,
+                });
                 None
             }
         };
@@ -301,19 +327,27 @@ impl Library {
             Ok(Some(e)) if !run.is_empty() && e.transcript_run == *run => e,
             Ok(_) => EditsFile::default(),
             Err(e) => {
-                corrupt.push(CorruptFile { path: dir.join(EDITS), error: e });
+                corrupt.push(CorruptFile {
+                    path: dir.join(EDITS),
+                    error: e,
+                });
                 EditsFile::default()
             }
         };
         let summary = match read_json::<SummaryFile>(&dir.join(SUMMARY)) {
             Ok(Some(s))
-                if !run.is_empty() && s.transcript_run == *run && s.run_id == job.summary.run_id =>
+                if !run.is_empty()
+                    && s.transcript_run == *run
+                    && s.run_id == job.summary.run_id =>
             {
                 Some(Arc::new(s))
             }
             Ok(_) => None,
             Err(e) => {
-                corrupt.push(CorruptFile { path: dir.join(SUMMARY), error: e });
+                corrupt.push(CorruptFile {
+                    path: dir.join(SUMMARY),
+                    error: e,
+                });
                 None
             }
         };
@@ -345,28 +379,50 @@ impl Library {
     // ----- writing -----
 
     fn lock_for(&self, id: &str) -> Arc<Mutex<()>> {
-        self.locks.lock().unwrap().entry(id.to_string()).or_default().clone()
+        self.locks
+            .lock()
+            .unwrap()
+            .entry(id.to_string())
+            .or_default()
+            .clone()
     }
 
     /// Runs `f` with exclusive access to recording `id` (within this app),
     /// then reloads it. The folder must exist; nothing is ever recreated.
-    pub fn transaction<R>(&self, id: &str, f: impl FnOnce(&Txn) -> StoreResult<R>) -> StoreResult<R> {
+    pub fn transaction<R>(
+        &self,
+        id: &str,
+        f: impl FnOnce(&Txn) -> StoreResult<R>,
+    ) -> StoreResult<R> {
         let lock = self.lock_for(id);
         let _g = lock.lock().unwrap();
         let dir = self.paths.recording(id);
         if !dir.join(META).is_file() {
             return Err(StoreError::NotFound);
         }
-        let txn = Txn { dir };
+        let indexed_job = self.get(id).map(|r| r.job.clone());
+        let txn = Txn {
+            dir,
+            wrote: std::cell::Cell::new(false),
+            indexed_job,
+        };
         let result = f(&txn);
-        self.reload(id);
+        if txn.wrote.get() {
+            self.reload(id);
+        }
         result
     }
 
     /// Creates a new recording folder from an audio file. Audio goes in
     /// first, `meta.json` last, so other Macs never see a recording without
     /// audio. `move_src` renames instead of copying when possible.
-    pub fn create_recording(&self, audio_src: &Path, ext: &str, mut meta: Meta, move_src: bool) -> StoreResult<String> {
+    pub fn create_recording(
+        &self,
+        audio_src: &Path,
+        ext: &str,
+        mut meta: Meta,
+        move_src: bool,
+    ) -> StoreResult<String> {
         let id = new_recording_id(meta.created_at);
         let dir = self.paths.recording(&id);
         fs::create_dir(&dir)?;
@@ -407,7 +463,11 @@ impl Library {
     }
 
     /// Read-modify-write of meta.json.
-    pub fn update_meta(&self, id: &str, f: impl FnOnce(&mut Meta) -> Result<(), String>) -> StoreResult<()> {
+    pub fn update_meta(
+        &self,
+        id: &str,
+        f: impl FnOnce(&mut Meta) -> Result<(), String>,
+    ) -> StoreResult<()> {
         self.transaction(id, |t| {
             let mut m = t.read_meta()?;
             f(&mut m).map_err(StoreError::Invalid)?;
@@ -416,7 +476,11 @@ impl Library {
     }
 
     /// Read-modify-write of edits.json for the current transcription run.
-    pub fn update_edits(&self, id: &str, f: impl FnOnce(&mut EditsFile) -> Result<(), String>) -> StoreResult<()> {
+    pub fn update_edits(
+        &self,
+        id: &str,
+        f: impl FnOnce(&mut EditsFile) -> Result<(), String>,
+    ) -> StoreResult<()> {
         self.transaction(id, |t| {
             let job = t.read_job()?;
             let run = job.transcription.run_id;
@@ -425,7 +489,10 @@ impl Library {
             }
             let mut e = t.read_edits()?;
             if e.transcript_run != run {
-                e = EditsFile { transcript_run: run, ..Default::default() };
+                e = EditsFile {
+                    transcript_run: run,
+                    ..Default::default()
+                };
             }
             f(&mut e).map_err(StoreError::Invalid)?;
             t.write_edits(&e)
@@ -454,7 +521,8 @@ impl Library {
 
     /// The full transcript file including the raw ASR answer.
     pub fn read_transcript_file(&self, id: &str) -> StoreResult<Option<TranscriptFile>> {
-        read_json::<TranscriptFile>(&self.paths.recording(id).join(TRANSCRIPT)).map_err(StoreError::Invalid)
+        read_json::<TranscriptFile>(&self.paths.recording(id).join(TRANSCRIPT))
+            .map_err(StoreError::Invalid)
     }
 }
 
@@ -462,6 +530,10 @@ impl Library {
 /// (not the index) so the latest synced state is used.
 pub struct Txn {
     dir: PathBuf,
+    /// Set by writes, or when disk state differs from the index: either way
+    /// the index entry is refreshed after the transaction.
+    wrote: std::cell::Cell<bool>,
+    indexed_job: Option<JobFile>,
 }
 
 impl Txn {
@@ -469,34 +541,54 @@ impl Txn {
         &self.dir
     }
     pub fn read_meta(&self) -> StoreResult<Meta> {
-        read_json::<Meta>(&self.dir.join(META)).map_err(StoreError::Invalid)?.ok_or(StoreError::NotFound)
+        read_json::<Meta>(&self.dir.join(META))
+            .map_err(StoreError::Invalid)?
+            .ok_or(StoreError::NotFound)
     }
     pub fn write_meta(&self, m: &Meta) -> StoreResult<()> {
+        self.wrote.set(true);
         Ok(write_json(&self.dir.join(META), m)?)
     }
     /// A corrupt job.json reads as the default (idle) job.
     pub fn read_job(&self) -> StoreResult<JobFile> {
-        Ok(read_json::<JobFile>(&self.dir.join(JOB)).ok().flatten().unwrap_or_default())
+        let job = read_json::<JobFile>(&self.dir.join(JOB))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        if self.indexed_job.as_ref() != Some(&job) {
+            self.wrote.set(true);
+        }
+        Ok(job)
     }
     pub fn write_job(&self, j: &JobFile) -> StoreResult<()> {
+        self.wrote.set(true);
         Ok(write_json(&self.dir.join(JOB), j)?)
     }
     pub fn read_edits(&self) -> StoreResult<EditsFile> {
-        Ok(read_json::<EditsFile>(&self.dir.join(EDITS)).ok().flatten().unwrap_or_default())
+        Ok(read_json::<EditsFile>(&self.dir.join(EDITS))
+            .ok()
+            .flatten()
+            .unwrap_or_default())
     }
     pub fn write_edits(&self, e: &EditsFile) -> StoreResult<()> {
+        self.wrote.set(true);
         Ok(write_json(&self.dir.join(EDITS), e)?)
     }
     pub fn read_transcript(&self) -> StoreResult<Option<TranscriptData>> {
-        Ok(read_json::<TranscriptData>(&self.dir.join(TRANSCRIPT)).ok().flatten())
+        Ok(read_json::<TranscriptData>(&self.dir.join(TRANSCRIPT))
+            .ok()
+            .flatten())
     }
     pub fn write_transcript(&self, t: &TranscriptFile) -> StoreResult<()> {
+        self.wrote.set(true);
         Ok(write_json(&self.dir.join(TRANSCRIPT), t)?)
     }
     pub fn write_summary(&self, s: &SummaryFile) -> StoreResult<()> {
+        self.wrote.set(true);
         Ok(write_json(&self.dir.join(SUMMARY), s)?)
     }
     pub fn remove_summary(&self) -> StoreResult<()> {
+        self.wrote.set(true);
         match fs::remove_file(self.dir.join(SUMMARY)) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -512,14 +604,18 @@ impl Txn {
 /// or not valid JSON for `T`.
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, String> {
     match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| e.to_string()),
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| e.to_string()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.to_string()),
     }
 }
 
 fn read_settings(path: &Path) -> Settings {
-    fs::read(path).map(|b| Settings::from_json(&b)).unwrap_or_default()
+    fs::read(path)
+        .map(|b| Settings::from_json(&b))
+        .unwrap_or_default()
 }
 
 fn read_hotwords(path: &Path) -> Vec<String> {

@@ -36,7 +36,11 @@ pub fn inspect_import(path: &Path) -> Result<ImportInfo, String> {
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
     let Some((_, mime)) = SUPPORTED.iter().find(|(e, _)| *e == ext) else {
-        let shown = if ext.is_empty() { "无扩展名".to_string() } else { format!(".{ext}") };
+        let shown = if ext.is_empty() {
+            "无扩展名".to_string()
+        } else {
+            format!(".{ext}")
+        };
         return Err(format!(
             "不支持 {shown} 格式，语音识别只能处理 m4a、aac、mp3、wav、ogg/opus、amr、spx"
         ));
@@ -47,7 +51,10 @@ pub fn inspect_import(path: &Path) -> Result<ImportInfo, String> {
     }
     let size = meta.len();
     if size > MAX_IMPORT_BYTES {
-        return Err(format!("文件大小 {} MB，超过 500 MB 上限", size / (1024 * 1024)));
+        return Err(format!(
+            "文件大小 {} MB，超过 500 MB 上限",
+            size / (1024 * 1024)
+        ));
     }
     if size == 0 {
         return Err("文件是空的".into());
@@ -58,7 +65,11 @@ pub fn inspect_import(path: &Path) -> Result<ImportInfo, String> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "导入的音频".to_string());
-    let title: String = title.chars().filter(|c| !c.is_control()).take(200).collect();
+    let title: String = title
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect();
     Ok(ImportInfo {
         ext,
         mime: mime.to_string(),
@@ -77,7 +88,8 @@ pub fn audio_duration_ms(path: &Path) -> Option<u64> {
     type AudioFileID = *mut c_void;
     #[link(name = "AudioToolbox", kind = "framework")]
     unsafe extern "C" {
-        fn AudioFileOpenURL(url: CFURLRef, perms: i8, type_hint: u32, out: *mut AudioFileID) -> i32;
+        fn AudioFileOpenURL(url: CFURLRef, perms: i8, type_hint: u32, out: *mut AudioFileID)
+        -> i32;
         fn AudioFileGetProperty(f: AudioFileID, id: u32, size: *mut u32, data: *mut c_void) -> i32;
         fn AudioFileClose(f: AudioFileID) -> i32;
     }
@@ -93,7 +105,14 @@ pub fn audio_duration_ms(path: &Path) -> Option<u64> {
     }
     let mut secs: f64 = 0.0;
     let mut size = std::mem::size_of::<f64>() as u32;
-    let st = unsafe { AudioFileGetProperty(f, ESTIMATED_DURATION, &mut size, (&mut secs as *mut f64).cast()) };
+    let st = unsafe {
+        AudioFileGetProperty(
+            f,
+            ESTIMATED_DURATION,
+            &mut size,
+            (&mut secs as *mut f64).cast(),
+        )
+    };
     unsafe { AudioFileClose(f) };
     (st == 0 && secs.is_finite() && secs > 0.0).then(|| (secs * 1000.0).round() as u64)
 }

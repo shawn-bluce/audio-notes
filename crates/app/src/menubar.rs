@@ -10,9 +10,15 @@ use std::time::Duration;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject};
-use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength};
-use objc2_foundation::{NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, ns_string};
+use objc2::{
+    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
+};
+use objc2_app_kit::{
+    NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
+};
+use objc2_foundation::{
+    NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, ns_string,
+};
 
 /// What a menu click asks the app to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +28,8 @@ pub enum MenuCommand {
     OpenHotwords,
     OpenSettings,
     Quit,
+    /// The user confirmed quitting while recording.
+    QuitConfirmed,
 }
 
 /// Live values the timer reads. Set by the app; read on the main thread.
@@ -120,8 +128,13 @@ impl MenuTarget {
                 if let Some(b) = items.status.button(mtm) {
                     b.setTitle(&NSString::from_str(&title));
                 }
-                items.mic.setTitle(&NSString::from_str(&format!("麦克风    {}", bars(st.mic))));
-                items.system.setTitle(&NSString::from_str(&format!("系统声音  {}", bars(st.system))));
+                items
+                    .mic
+                    .setTitle(&NSString::from_str(&format!("麦克风    {}", bars(st.mic))));
+                items.system.setTitle(&NSString::from_str(&format!(
+                    "系统声音  {}",
+                    bars(st.system)
+                )));
             }
             None => {
                 if items.recording {
@@ -165,7 +178,11 @@ pub struct MenuBar {
 impl MenuBar {
     pub fn new(mtm: MainThreadMarker, tx: async_channel::Sender<MenuCommand>) -> MenuBar {
         let live: Arc<Mutex<Option<LiveProvider>>> = Arc::new(Mutex::new(None));
-        let target = MenuTarget::alloc(mtm).set_ivars(Ivars { tx, live: live.clone(), items: RefCell::new(None) });
+        let target = MenuTarget::alloc(mtm).set_ivars(Ivars {
+            tx,
+            live: live.clone(),
+            items: RefCell::new(None),
+        });
         let target: Retained<MenuTarget> = unsafe { msg_send![super(target), init] };
 
         let bar = NSStatusBar::systemStatusBar();
@@ -176,23 +193,24 @@ impl MenuBar {
         let menu = NSMenu::new(mtm);
         menu.setAutoenablesItems(false);
 
-        let add = |title: &str, action: Option<objc2::runtime::Sel>, key: &str| -> Retained<NSMenuItem> {
-            let item = unsafe {
-                NSMenuItem::initWithTitle_action_keyEquivalent(
-                    NSMenuItem::alloc(mtm),
-                    &NSString::from_str(title),
-                    action,
-                    &NSString::from_str(key),
-                )
+        let add =
+            |title: &str, action: Option<objc2::runtime::Sel>, key: &str| -> Retained<NSMenuItem> {
+                let item = unsafe {
+                    NSMenuItem::initWithTitle_action_keyEquivalent(
+                        NSMenuItem::alloc(mtm),
+                        &NSString::from_str(title),
+                        action,
+                        &NSString::from_str(key),
+                    )
+                };
+                if action.is_some() {
+                    unsafe { item.setTarget(Some(&target)) };
+                } else {
+                    item.setEnabled(false);
+                }
+                menu.addItem(&item);
+                item
             };
-            if action.is_some() {
-                unsafe { item.setTarget(Some(&target)) };
-            } else {
-                item.setEnabled(false);
-            }
-            menu.addItem(&item);
-            item
-        };
 
         let record = add("开始录音", Some(sel!(toggleRecording:)), "");
         let mic = add("麦克风", None, "");
@@ -207,7 +225,13 @@ impl MenuBar {
         add("退出 AudioNotes", Some(sel!(quit:)), "q");
         status.setMenu(Some(&menu));
 
-        *target.ivars().items.borrow_mut() = Some(Items { status, record, mic, system, recording: false });
+        *target.ivars().items.borrow_mut() = Some(Items {
+            status,
+            record,
+            mic,
+            system,
+            recording: false,
+        });
 
         // Repeating timer in common modes (also fires while the menu is open).
         let timer: Retained<NSTimer> = unsafe {
@@ -221,13 +245,19 @@ impl MenuBar {
             ]
         };
         unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
-        MenuBar { target, _timer: timer, live }
+        MenuBar {
+            target,
+            _timer: timer,
+            live,
+        }
     }
 
     /// Diagnostics for self-tests: visibility and on-screen frame.
     pub fn describe(&self) -> String {
         let items = self.target.ivars().items.borrow();
-        let Some(items) = items.as_ref() else { return "no items".into() };
+        let Some(items) = items.as_ref() else {
+            return "no items".into();
+        };
         let mtm = self.target.mtm();
         let visible = items.status.isVisible();
         let frame = items
@@ -236,7 +266,17 @@ impl MenuBar {
             .and_then(|b| b.window())
             .map(|w| format!("{:?}", w.frame()))
             .unwrap_or_else(|| "no window".into());
-        format!("visible={visible} frame={frame}")
+        let title = items
+            .status
+            .button(mtm)
+            .map(|b| b.title().to_string())
+            .unwrap_or_default();
+        format!(
+            "visible={visible} frame={frame} title={title:?} record={:?} mic={:?} system={:?}",
+            items.record.title().to_string(),
+            items.mic.title().to_string(),
+            items.system.title().to_string()
+        )
     }
 
     /// Shows the recording state; `None` returns to idle.

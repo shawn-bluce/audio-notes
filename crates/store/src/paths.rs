@@ -13,7 +13,9 @@ pub const LOCAL_ENV: &str = "AUDIO_NOTES_LOCAL";
 
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
-    #[error("iCloud Drive 未开启：找不到 {0}。请在\"系统设置 › Apple 账户 › iCloud\"中打开 iCloud Drive 后重新启动 App。")]
+    #[error(
+        "iCloud Drive 未开启：找不到 {0}。请在\"系统设置 › Apple 账户 › iCloud\"中打开 iCloud Drive 后重新启动 App。"
+    )]
     ICloudUnavailable(PathBuf),
     #[error("资料库版本 {found} 比本 App 支持的版本 {supported} 新，请升级 App。")]
     TooNew { found: u32, supported: u32 },
@@ -36,7 +38,8 @@ pub fn default_library_root() -> Result<PathBuf, OpenError> {
     if let Some(p) = std::env::var_os(LIBRARY_ENV) {
         return Ok(PathBuf::from(p));
     }
-    let drive = icloud_drive_dir().ok_or_else(|| OpenError::ICloudUnavailable(PathBuf::from("~/Library/Mobile Documents")))?;
+    let drive = icloud_drive_dir()
+        .ok_or_else(|| OpenError::ICloudUnavailable(PathBuf::from("~/Library/Mobile Documents")))?;
     if !drive.is_dir() {
         return Err(OpenError::ICloudUnavailable(drive));
     }
@@ -49,7 +52,9 @@ pub fn local_data_dir() -> PathBuf {
     if let Some(p) = std::env::var_os(LOCAL_ENV) {
         return PathBuf::from(p);
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
     home.join("Library/Application Support/AudioNotes")
 }
 
@@ -89,13 +94,20 @@ impl LibraryPaths {
                 let parsed: LibraryFile = serde_json::from_slice(&bytes)
                     .map_err(|e| OpenError::BadLibraryFile(lf.clone(), e.to_string()))?;
                 if parsed.version > LIBRARY_VERSION {
-                    return Err(OpenError::TooNew { found: parsed.version, supported: LIBRARY_VERSION });
+                    return Err(OpenError::TooNew {
+                        found: parsed.version,
+                        supported: LIBRARY_VERSION,
+                    });
                 }
                 Ok(())
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                write_json(&lf, &LibraryFile { version: LIBRARY_VERSION }).map_err(|e| OpenError::Io(lf, e))
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => write_json(
+                &lf,
+                &LibraryFile {
+                    version: LIBRARY_VERSION,
+                },
+            )
+            .map_err(|e| OpenError::Io(lf, e)),
             Err(e) => Err(OpenError::Io(lf, e)),
         }
     }
@@ -128,7 +140,10 @@ mod tests {
         let p = LibraryPaths::new(dir.path());
         fs::write(p.library_file(), br#"{"version":2}"#).unwrap();
         match p.ensure() {
-            Err(OpenError::TooNew { found: 2, supported: 1 }) => {}
+            Err(OpenError::TooNew {
+                found: 2,
+                supported: 1,
+            }) => {}
             other => panic!("unexpected {other:?}"),
         }
     }

@@ -61,11 +61,20 @@ impl Watcher {
     }
 }
 
-fn run(lib: WeakLibrary, root: PathBuf, canon: PathBuf, rx: mpsc::Receiver<notify::Result<notify::Event>>) {
+fn run(
+    lib: WeakLibrary,
+    root: PathBuf,
+    canon: PathBuf,
+    rx: mpsc::Receiver<notify::Result<notify::Event>>,
+) {
     let mut pending: HashSet<Target> = HashSet::new();
     let mut first_at: Option<Instant> = None;
     loop {
-        let timeout = if pending.is_empty() { Duration::from_secs(3600) } else { DEBOUNCE };
+        let timeout = if pending.is_empty() {
+            Duration::from_secs(3600)
+        } else {
+            DEBOUNCE
+        };
         match rx.recv_timeout(timeout) {
             Ok(Ok(ev)) => {
                 for p in &ev.paths {
@@ -116,10 +125,22 @@ mod tests {
             classify(root, Path::new("/lib/recordings/20261106-1/meta.json")),
             Some(Target::Recording("20261106-1".into()))
         );
-        assert_eq!(classify(root, Path::new("/lib/recordings/20261106-1")), Some(Target::Recording("20261106-1".into())));
-        assert_eq!(classify(root, Path::new("/lib/settings.json")), Some(Target::Settings));
-        assert_eq!(classify(root, Path::new("/lib/settings 2.json")), Some(Target::Settings));
-        assert_eq!(classify(root, Path::new("/lib/hotwords.txt")), Some(Target::Hotwords));
+        assert_eq!(
+            classify(root, Path::new("/lib/recordings/20261106-1")),
+            Some(Target::Recording("20261106-1".into()))
+        );
+        assert_eq!(
+            classify(root, Path::new("/lib/settings.json")),
+            Some(Target::Settings)
+        );
+        assert_eq!(
+            classify(root, Path::new("/lib/settings 2.json")),
+            Some(Target::Settings)
+        );
+        assert_eq!(
+            classify(root, Path::new("/lib/hotwords.txt")),
+            Some(Target::Hotwords)
+        );
         assert_eq!(classify(root, Path::new("/lib/library.json")), None);
         assert_eq!(classify(root, Path::new("/other/x")), None);
     }

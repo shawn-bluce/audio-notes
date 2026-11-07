@@ -17,6 +17,10 @@ gpui-kit = "0.9"
 log = "0.4"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSTimer", "NSRunLoop", "NSDate", "NSObject", "NSThread", "NSURL", "NSError"] }
-objc2-app-kit = { version = "0.3", features = ["NSStatusBar", "NSStatusItem", "NSMenu", "NSMenuItem", "NSStatusBarButton", "NSButton", "NSControl", "NSView", "NSResponder", "NSImage", "NSApplication", "NSCell", "NSButtonCell", "NSWorkspace", "NSRunningApplication", "NSWindow", "NSGraphics"] }
+objc2-app-kit = { version = "0.3", features = ["NSStatusBar", "NSStatusItem", "NSMenu", "NSMenuItem", "NSStatusBarButton", "NSButton", "NSControl", "NSView", "NSResponder", "NSImage", "NSApplication", "NSCell", "NSButtonCell", "NSWorkspace", "NSRunningApplication", "NSWindow", "NSGraphics", "NSAlert", "NSPanel", "NSWindow"] }
 security-framework = "3"
 serde_json = "1"
+an-recorder = { version = "0.1.0", path = "../recorder" }
+an-pipeline = { version = "0.1.0", path = "../pipeline" }
+core-foundation = "0.10"
+dispatch2 = "0.3"

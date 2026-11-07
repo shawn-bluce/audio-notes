@@ -1,0 +1,90 @@
+//! API keys in the macOS Keychain (generic passwords, service
+//! `dev.audionotes.app`, accounts `asr` / `deepseek`). Never written to the
+//! library, logs or exports.
+
+use std::sync::RwLock;
+
+use security_framework::passwords::{
+    delete_generic_password, get_generic_password, set_generic_password,
+};
+
+pub const SERVICE: &str = "dev.audionotes.app";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyKind {
+    Asr,
+    DeepSeek,
+}
+
+impl KeyKind {
+    pub fn account(self) -> &'static str {
+        match self {
+            KeyKind::Asr => "asr",
+            KeyKind::DeepSeek => "deepseek",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            KeyKind::Asr => "豆包语音识别",
+            KeyKind::DeepSeek => "DeepSeek",
+        }
+    }
+}
+
+/// Keys cached in memory after the first Keychain read.
+#[derive(Default)]
+pub struct KeyStore {
+    asr: RwLock<Option<String>>,
+    deepseek: RwLock<Option<String>>,
+}
+
+impl KeyStore {
+    pub fn load() -> KeyStore {
+        let read = |k: KeyKind| {
+            get_generic_password(SERVICE, k.account())
+                .ok()
+                .and_then(|b| String::from_utf8(b).ok())
+                .filter(|s| !s.trim().is_empty())
+        };
+        KeyStore {
+            asr: RwLock::new(read(KeyKind::Asr)),
+            deepseek: RwLock::new(read(KeyKind::DeepSeek)),
+        }
+    }
+
+    fn slot(&self, k: KeyKind) -> &RwLock<Option<String>> {
+        match k {
+            KeyKind::Asr => &self.asr,
+            KeyKind::DeepSeek => &self.deepseek,
+        }
+    }
+
+    pub fn get(&self, k: KeyKind) -> Option<String> {
+        self.slot(k).read().unwrap().clone()
+    }
+
+    pub fn has(&self, k: KeyKind) -> bool {
+        self.slot(k).read().unwrap().is_some()
+    }
+
+    /// Saves (or with an empty value, clears) a key.
+    pub fn set(&self, k: KeyKind, value: &str) -> Result<(), String> {
+        let value = value.trim();
+        if value.is_empty() {
+            match delete_generic_password(SERVICE, k.account()) {
+                Ok(()) => {}
+                Err(e) if e.code() == -25300 => {} // errSecItemNotFound
+                Err(e) => return Err(format!("无法从钥匙串删除：{e}")),
+            }
+            *self.slot(k).write().unwrap() = None;
+            return Ok(());
+        }
+        if value.chars().any(char::is_control) || value.len() > 512 {
+            return Err("Key 格式不正确".into());
+        }
+        set_generic_password(SERVICE, k.account(), value.as_bytes())
+            .map_err(|e| format!("无法写入钥匙串：{e}"))?;
+        *self.slot(k).write().unwrap() = Some(value.to_string());
+        Ok(())
+    }
+}

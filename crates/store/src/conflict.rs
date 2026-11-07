@@ -19,9 +19,15 @@ fn canonical_for<'a>(name: &str, canonical: &[&'a str]) -> Option<&'a str> {
             Some((s, e)) => (s, e),
             None => continue,
         };
-        let Some(rest) = name.strip_prefix(stem) else { continue };
-        let Some(rest) = rest.strip_suffix(ext) else { continue };
-        let Some(rest) = rest.strip_suffix('.') else { continue };
+        let Some(rest) = name.strip_prefix(stem) else {
+            continue;
+        };
+        let Some(rest) = rest.strip_suffix(ext) else {
+            continue;
+        };
+        let Some(rest) = rest.strip_suffix('.') else {
+            continue;
+        };
         // rest must be " <digits>"
         if let Some(num) = rest.strip_prefix(' ')
             && !num.is_empty()
@@ -44,7 +50,10 @@ pub fn resolve_conflicts(dir: &Path, canonical: &[&str]) -> Vec<String> {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         if let Some(c) = canonical_for(name, canonical) {
-            let mtime = entry.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+            let mtime = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
             groups.entry(c).or_default().push((entry.path(), mtime));
         }
     }
@@ -55,10 +64,17 @@ pub fn resolve_conflicts(dir: &Path, canonical: &[&str]) -> Vec<String> {
         }
         // Newest first; on equal mtime prefer the canonical file itself.
         let target = dir.join(c);
-        files.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| (b.0 == target).cmp(&(a.0 == target))));
+        files.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| (b.0 == target).cmp(&(a.0 == target)))
+        });
         let winner = files[0].0.clone();
         if winner != target && fs::rename(&winner, &target).is_err() {
-            log::warn!("conflict: cannot rename {} -> {}", winner.display(), target.display());
+            log::warn!(
+                "conflict: cannot rename {} -> {}",
+                winner.display(),
+                target.display()
+            );
             continue;
         }
         for (p, _) in files.iter().skip(1) {
