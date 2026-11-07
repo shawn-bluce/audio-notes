@@ -378,3 +378,16 @@ fn watcher_sees_other_writer() {
     assert!(removed);
     assert!(a.get(&id).is_none());
 }
+
+#[test]
+fn update_settings_reads_disk_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = open(&tmp.path().join("lib"), "A");
+    let b = open(&tmp.path().join("lib"), "B");
+    a.update_settings(|s| s.auto_transcribe = true).unwrap();
+    // B's cache is stale, but its update starts from the file.
+    b.update_settings(|s| s.effort = "high".into()).unwrap();
+    let s = b.settings();
+    assert!(s.auto_transcribe);
+    assert_eq!(s.effort, "high");
+}

@@ -58,9 +58,18 @@ impl PlayerModel {
             .map(|(_, p)| (p.duration() * 1000.0) as u64)
     }
 
-    pub fn pause_all(&mut self, cx: &mut Context<Self>) {
-        if let Some((_, p)) = &self.current {
+    /// Forget a recording (e.g. deleted): stop it and drop any pending load.
+    pub fn forget(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.loading.as_deref() == Some(id) {
+            self.loading = None;
+        }
+        if self.is_current(id)
+            && let Some((_, p)) = self.current.take()
+        {
             p.pause();
+        }
+        if self.error.as_ref().is_some_and(|(i, _)| i == id) {
+            self.error = None;
         }
         cx.notify();
     }

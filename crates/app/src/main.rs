@@ -99,15 +99,25 @@ fn open_main(cx: &mut App, page: Option<Page>) {
 
 /// Quits; while recording, asks first and saves before quitting.
 fn request_quit(cx: &mut App) {
-    if !model(cx).read(cx).rec.is_busy() {
+    let m = model(cx).read(cx);
+    if !m.has_unsaved_audio() {
         cx.quit();
+        return;
+    }
+    if !m.is_recording() {
+        // Starting/stopping/saving: just finish saving, then quit.
+        model(cx).update(cx, |m, cx| m.quit_when_saved(cx));
         return;
     }
     // Run the modal alert outside of any GPUI callback (a nested run loop
     // inside one could re-enter GPUI); the answer comes back as a command.
     let tx = cx.global::<MenuTx>().0.clone();
     dispatch2::DispatchQueue::main().exec_async(move || {
-        if confirm_native("正在录音，要停止并退出吗？", "录音会先保存进资料库，然后 AudioNotes 退出。", "停止录音并退出") {
+        if confirm_native(
+            "正在录音，要停止并退出吗？",
+            "录音会先保存进资料库，然后 AudioNotes 退出。",
+            "停止录音并退出",
+        ) {
             let _ = tx.try_send(MenuCommand::QuitConfirmed);
         }
     });
@@ -141,7 +151,7 @@ fn handle_menu(cmd: MenuCommand, cx: &mut App) {
         MenuCommand::OpenHotwords => open_main(cx, Some(Page::Hotwords)),
         MenuCommand::OpenSettings => open_main(cx, Some(Page::Settings)),
         MenuCommand::Quit => request_quit(cx),
-        MenuCommand::QuitConfirmed => model(cx).update(cx, |m, cx| m.stop_recording_then(cx, |_, cx| cx.quit())),
+        MenuCommand::QuitConfirmed => model(cx).update(cx, |m, cx| m.quit_when_saved(cx)),
     }
 }
 
@@ -163,21 +173,25 @@ fn main() {
             KeyBinding::new("cmd-shift-r", ToggleRecording, None),
             KeyBinding::new("cmd-o", Import, None),
         ]);
-        cx.on_action(|_: &Quit, cx| request_quit(cx));
-        cx.on_action(|_: &OpenSettings, cx| open_main(cx, Some(Page::Settings)));
-        cx.on_action(|_: &OpenHotwords, cx| open_main(cx, Some(Page::Hotwords)));
+        // Global handlers run while the dispatching window is checked out, so
+        // anything that updates windows is deferred until dispatch is done.
+        cx.on_action(|_: &Quit, cx| cx.defer(request_quit));
+        cx.on_action(|_: &OpenSettings, cx| cx.defer(|cx| open_main(cx, Some(Page::Settings))));
+        cx.on_action(|_: &OpenHotwords, cx| cx.defer(|cx| open_main(cx, Some(Page::Hotwords))));
         cx.on_action(|_: &ToggleRecording, cx| {
             model(cx).update(cx, |m, cx| m.toggle_recording(cx))
         });
         cx.on_action(|_: &Import, cx| ui::actions::prompt_import(cx));
         cx.on_action(|_: &FocusSearch, cx| {
-            if let Some(v) = main_view(cx)
-                && let Some((h, _)) = cx.global::<MainWindow>().0.clone()
-            {
-                let _ = h.update(cx, |_, window, cx| {
-                    v.update(cx, |v, cx| v.focus_search(window, cx))
-                });
-            }
+            cx.defer(|cx| {
+                if let Some(v) = main_view(cx)
+                    && let Some((h, _)) = cx.global::<MainWindow>().0.clone()
+                {
+                    let _ = h.update(cx, |_, window, cx| {
+                        v.update(cx, |v, cx| v.focus_search(window, cx))
+                    });
+                }
+            })
         });
         cx.on_action(|_: &CloseWindow, cx| {
             if let Some((h, _)) = cx.global::<MainWindow>().0.clone() {
@@ -271,10 +285,25 @@ fn main() {
                 state::RecState::Recording(h) => h.lock().ok().and_then(|mut g| g.take()),
                 _ => None,
             };
+            let lib = m.read(cx).library().cloned();
             async move {
                 if let Some(h) = handle {
-                    log::info!("quitting while recording: stopping");
-                    let _ = h.stop(); // journal stays for recovery if this fails
+                    log::info!("quitting while recording: stopping and saving");
+                    // A failed stop keeps the journal; an M4A that can't be
+                    // moved now is picked up on the next launch.
+                    match h.stop() {
+                        Ok(Some(saved)) => match lib {
+                            Some(lib) => match state::ingest_blocking(&lib, &saved) {
+                                Ok(id) => log::info!("saved {id} before quitting"),
+                                Err(e) => log::warn!("ingest at quit failed: {e}"),
+                            },
+                            None => {
+                                log::warn!("no library at quit; {} kept", saved.m4a_path.display())
+                            }
+                        },
+                        Ok(None) => {}
+                        Err(e) => log::warn!("stop at quit failed: {e:#}"),
+                    }
                 }
             }
         })
@@ -381,6 +410,14 @@ fn run_script(script: String, cx: &mut App) {
                             let p = dir.join(&name);
                             let _ = std::fs::write(&p, md);
                             eprintln!("SCRIPT exported {}", p.display());
+                        }
+                    }),
+                    "runasr" | "runsummary" => with_view(cx, &|v, _, cx| {
+                        let id = v.detail().map(|d| d.read(cx).id.clone());
+                        let p = model(cx).read(cx).pipeline.clone();
+                        if let (Some(id), Some(p)) = (id, p) {
+                            let r = if cmd == "runasr" { p.run_transcription(&id) } else { p.run_summary(&id, &arg) };
+                            eprintln!("SCRIPT {cmd} {id}: {r:?}");
                         }
                     }),
                     "quitask" => request_quit(cx),

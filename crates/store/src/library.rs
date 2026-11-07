@@ -511,6 +511,18 @@ impl Library {
         Ok(())
     }
 
+    /// Read-modify-write of settings.json under the library lock, reading
+    /// the file itself (not the cache) so concurrent changes aren't lost.
+    pub fn update_settings(&self, f: impl FnOnce(&mut Settings)) -> StoreResult<()> {
+        let g = self.root_lock.lock().unwrap();
+        let mut s = read_settings(&self.paths.settings());
+        f(&mut s);
+        write_json(&self.paths.settings(), &s)?;
+        drop(g);
+        self.reload_settings();
+        Ok(())
+    }
+
     pub fn set_settings(&self, s: &Settings) -> StoreResult<()> {
         let _g = self.root_lock.lock().unwrap();
         write_json(&self.paths.settings(), s)?;

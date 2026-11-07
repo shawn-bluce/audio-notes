@@ -17,6 +17,12 @@ use crate::ui::player::player;
 use crate::ui::util;
 
 impl DetailView {
+    fn current_run(&self, cx: &App) -> String {
+        self.rec(cx)
+            .and_then(|r| r.transcript.as_ref().map(|t| t.run_id.clone()))
+            .unwrap_or_default()
+    }
+
     pub(crate) fn transcript_view(rec: &Recording) -> Option<TranscriptView> {
         let t = rec.transcript.as_ref()?;
         Some(TranscriptView::new(
@@ -34,6 +40,7 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) {
         self.editing_sentence = Some(index);
+        self.editing_run = self.current_run(cx);
         self.sentence_input.update(cx, |s, cx| {
             s.set_value(text, window, cx);
             s.focus(window, cx);
@@ -56,8 +63,12 @@ impl DetailView {
         match an_core::validate::utterance_text(&raw) {
             Ok(text) => {
                 let id = self.id.clone();
+                let run = self.editing_run.clone();
                 lib_write(cx, "修改句子", move |lib| {
                     lib.update_edits(&id, |e| {
+                        if e.transcript_run != run {
+                            return Err("转写已经更新，请重新修改".into());
+                        }
                         if original.as_deref() == Some(text.as_str()) {
                             e.overrides.remove(&index);
                         } else {
@@ -79,6 +90,7 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) {
         self.editing_speaker = Some(speaker);
+        self.editing_run = self.current_run(cx);
         self.speaker_input.update(cx, |s, cx| {
             s.set_value(current, window, cx);
             s.focus(window, cx);
@@ -95,8 +107,12 @@ impl DetailView {
         match an_core::validate::speaker_name(&raw) {
             Ok(name) => {
                 let id = self.id.clone();
+                let run = self.editing_run.clone();
                 lib_write(cx, "命名说话人", move |lib| {
                     lib.update_edits(&id, |e| {
+                        if e.transcript_run != run {
+                            return Err("转写已经更新，请重新命名".into());
+                        }
                         match name {
                             Some(n) => {
                                 e.speaker_names.insert(speaker, n);
@@ -115,8 +131,12 @@ impl DetailView {
 
     fn toggle_me(&mut self, speaker: String, cx: &mut Context<Self>) {
         let id = self.id.clone();
+        let run = self.current_run(cx);
         lib_write(cx, "标记\"我\"", move |lib| {
             lib.update_edits(&id, |e| {
+                if e.transcript_run != run {
+                    return Err("转写已经更新，请重试".into());
+                }
                 e.me = if e.me == speaker {
                     String::new()
                 } else {
@@ -152,6 +172,20 @@ impl DetailView {
                 .child(msg)
                 .into_any_element();
         };
+        // Proofreading only on a finished transcription; drop edits that
+        // belong to an older run.
+        let can_edit = rec.job.transcription.state == an_store::StageState::Done;
+        let run = rec
+            .transcript
+            .as_ref()
+            .map(|t| t.run_id.clone())
+            .unwrap_or_default();
+        if (self.editing_sentence.is_some() || self.editing_speaker.is_some())
+            && (self.editing_run != run || !can_edit)
+        {
+            self.editing_sentence = None;
+            self.editing_speaker = None;
+        }
         if view.is_empty() {
             return div()
                 .text_sm()
@@ -209,24 +243,28 @@ impl DetailView {
                     .border_color(th.border)
                     .child(div().size(px(8.)).rounded_full().bg(color))
                     .child(div().text_sm().child(label))
-                    .child(
-                        Button::new(SharedString::from(format!("sp-name-{sp}")))
-                            .xsmall()
-                            .ghost()
-                            .label("命名")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.start_speaker_edit(sp1.clone(), name.clone(), window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("sp-me-{sp}")))
-                            .xsmall()
-                            .ghost()
-                            .label(if is_me { "取消\"我\"" } else { "是我" })
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.toggle_me(sp2.clone(), cx)),
-                            ),
-                    )
+                    .when(can_edit, |d| {
+                        d.child(
+                            Button::new(SharedString::from(format!("sp-name-{sp}")))
+                                .xsmall()
+                                .ghost()
+                                .label("命名")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.start_speaker_edit(sp1.clone(), name.clone(), window, cx)
+                                })),
+                        )
+                    })
+                    .when(can_edit, |d| {
+                        d.child(
+                            Button::new(SharedString::from(format!("sp-me-{sp}")))
+                                .xsmall()
+                                .ghost()
+                                .label(if is_me { "取消\"我\"" } else { "是我" })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_me(sp2.clone(), cx)
+                                })),
+                        )
+                    })
                     .into_any_element()
             };
             speakers = speakers.child(chip);
@@ -319,17 +357,19 @@ impl DetailView {
                             .when(s.edited, |d| d.italic())
                             .on_click(cx.listener(move |this, _, _, cx| this.play_from(start, cx))),
                     )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("s-edit-{index}")))
-                            .cursor_pointer()
-                            .text_color(th.muted_foreground.opacity(0.6))
-                            .hover(|st| st.text_color(th.foreground))
-                            .child(Icon::new(IconName::Replace).xsmall())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.start_sentence_edit(index, text.clone(), window, cx)
-                            })),
-                    )
+                    .when(can_edit, |d| {
+                        d.child(
+                            div()
+                                .id(SharedString::from(format!("s-edit-{index}")))
+                                .cursor_pointer()
+                                .text_color(th.muted_foreground.opacity(0.6))
+                                .hover(|st| st.text_color(th.foreground))
+                                .child(Icon::new(IconName::Replace).xsmall())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.start_sentence_edit(index, text.clone(), window, cx)
+                                })),
+                        )
+                    })
                     .into_any_element()
             };
             list = list.child(

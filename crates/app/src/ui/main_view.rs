@@ -39,6 +39,8 @@ pub struct MainView {
     search: Entity<InputState>,
     query: String,
     search_seq: u64,
+    /// Model generation the current results were computed from.
+    search_gen: u64,
     results: Option<Result<Vec<Hit>, String>>,
     _search_task: Option<Task<()>>,
     tag_filter: Option<String>,
@@ -90,6 +92,7 @@ impl MainView {
             search,
             query: String::new(),
             search_seq: 0,
+            search_gen: 0,
             results: None,
             _search_task: None,
             tag_filter: None,
@@ -132,7 +135,9 @@ impl MainView {
             self.selected = None;
             self.detail = None;
         }
-        if !self.query.trim().is_empty() {
+        let generation = model(cx).read(cx).generation;
+        if !self.query.trim().is_empty() && generation != self.search_gen {
+            self.search_gen = generation;
             let q = self.query.clone();
             self.run_search(q, Duration::ZERO, cx);
         }

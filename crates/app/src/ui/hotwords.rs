@@ -7,12 +7,14 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::state::{NoticeKind, model};
-use crate::ui::actions::{lib_write, notice};
+use crate::ui::actions::notice;
 
 pub struct HotwordsView {
     input: Entity<TextareaState>,
     /// The saved list the editor was loaded from.
     saved: Vec<String>,
+    /// Words being written; library updates are ignored until they land.
+    pending: Option<Vec<String>>,
     _subs: Vec<Subscription>,
 }
 
@@ -47,6 +49,7 @@ impl HotwordsView {
         let mut this = HotwordsView {
             input,
             saved: Vec::new(),
+            pending: None,
             _subs: subs,
         };
         this.reset(window, cx);
@@ -93,11 +96,32 @@ impl HotwordsView {
         match an_core::validate::hotwords(&self.text(cx)) {
             Ok(words) => {
                 self.saved = words.clone();
+                self.pending = Some(words.clone());
                 self.input
                     .update(cx, |s, cx| s.set_value(words.join("\n"), window, cx));
+                let Some(lib) = model(cx).read(cx).library().cloned() else {
+                    self.pending = None;
+                    notice(cx, NoticeKind::Error, "资料库不可用");
+                    return;
+                };
                 let n = words.len();
-                lib_write(cx, "保存热词", move |lib| lib.set_hotwords(&words));
-                notice(cx, NoticeKind::Success, format!("已保存 {n} 个热词"));
+                cx.spawn(async move |this, cx| {
+                    let r = cx
+                        .background_executor()
+                        .spawn(async move { lib.set_hotwords(&words) })
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        match r {
+                            Ok(()) => notice(cx, NoticeKind::Success, format!("已保存 {n} 个热词")),
+                            Err(e) => {
+                                this.pending = None;
+                                notice(cx, NoticeKind::Error, format!("保存热词失败：{e}"));
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
                 cx.notify();
             }
             Err(e) => notice(cx, NoticeKind::Error, format!("热词未保存：{e}")),

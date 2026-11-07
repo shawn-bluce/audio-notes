@@ -72,6 +72,9 @@ pub struct AppModel {
     pub notices: Vec<Notice>,
     /// Bumped whenever recordings change.
     pub generation: u64,
+    pending_ingests: usize,
+    quit_when_idle: bool,
+    stop_after_start: bool,
     _tasks: Vec<Task<()>>,
 }
 
@@ -99,6 +102,9 @@ impl AppModel {
             silent: None,
             notices: Vec::new(),
             generation: 0,
+            pending_ingests: 0,
+            quit_when_idle: false,
+            stop_after_start: false,
             _tasks: Vec::new(),
         };
         this.open_library(cx);
@@ -230,16 +236,46 @@ impl AppModel {
 
     // ----- recording -----
 
+    /// Menu bar / button toggle. While starting, a toggle stops the
+    /// recording as soon as it has started.
     pub fn toggle_recording(&mut self, cx: &mut Context<Self>) {
         match self.rec {
             RecState::Idle => self.start_recording(cx),
             RecState::Recording(_) => self.stop_recording(cx),
-            _ => {}
+            RecState::Starting => {
+                self.stop_after_start = true;
+                cx.notify();
+            }
+            RecState::Stopping => {}
         }
     }
 
     pub fn is_recording(&self) -> bool {
         matches!(self.rec, RecState::Recording(_))
+    }
+
+    /// Recording, starting/stopping, or a saved recording still being moved
+    /// into the library: quitting now could lose audio.
+    pub fn has_unsaved_audio(&self) -> bool {
+        self.rec.is_busy() || self.pending_ingests > 0
+    }
+
+    /// Quit as soon as nothing is in flight (stops a recording first).
+    pub fn quit_when_saved(&mut self, cx: &mut Context<Self>) {
+        self.quit_when_idle = true;
+        match self.rec {
+            RecState::Recording(_) => self.stop_recording(cx),
+            RecState::Starting => self.stop_after_start = true,
+            _ => {}
+        }
+        self.maybe_quit(cx);
+    }
+
+    fn maybe_quit(&mut self, cx: &mut Context<Self>) {
+        if self.quit_when_idle && !self.has_unsaved_audio() {
+            log::info!("everything saved; quitting");
+            cx.quit();
+        }
     }
 
     /// Elapsed time and 0..1 levels while recording.
@@ -251,7 +287,7 @@ impl AppModel {
     }
 
     pub fn start_recording(&mut self, cx: &mut Context<Self>) {
-        if self.rec.is_busy() {
+        if self.rec.is_busy() || self.quit_when_idle {
             return;
         }
         if self.library().is_none() {
@@ -263,7 +299,10 @@ impl AppModel {
             return;
         }
         self.rec = RecState::Starting;
+        self.stop_after_start = false;
         self.silent = None;
+        // The menu bar shows the recording state right away (00:00).
+        crate::set_menubar_live(Some(Box::new(LiveStatus::default)), cx);
         cx.notify();
         let journal = self.journal_dir();
         let task = cx.spawn(async move |this, cx| {
@@ -282,11 +321,16 @@ impl AppModel {
                     );
                     this.listen_recorder(events, cx);
                     this.tick_while_recording(cx);
+                    if this.stop_after_start {
+                        this.stop_recording(cx);
+                    }
                     cx.notify();
                 }
                 Err(e) => {
                     this.rec = RecState::Idle;
+                    crate::set_menubar_live(None, cx);
                     this.notify_user(NoticeKind::Error, format!("无法开始录音：{e:#}"), cx);
+                    this.maybe_quit(cx);
                 }
             });
         });
@@ -336,11 +380,7 @@ impl AppModel {
                 cx.notify();
             }
             RecEvent::PowerStop(reason) => {
-                self.notify_user(
-                    NoticeKind::Info,
-                    format!("{reason}，录音已自动停止并保存"),
-                    cx,
-                );
+                self.notify_user(NoticeKind::Info, format!("录音已自动停止（{reason}）"), cx);
                 self.stop_recording(cx);
             }
             RecEvent::Error(msg) => {
@@ -353,20 +393,14 @@ impl AppModel {
         }
     }
 
-    /// Stops and saves. `then` runs after the recording is in the library
-    /// (used by quit).
+    /// Stops and saves into the library.
     pub fn stop_recording(&mut self, cx: &mut Context<Self>) {
-        self.stop_recording_then(cx, |_, _| {});
-    }
-
-    pub fn stop_recording_then(
-        &mut self,
-        cx: &mut Context<Self>,
-        then: impl FnOnce(&mut AppModel, &mut Context<AppModel>) + 'static,
-    ) {
         let RecState::Recording(shared) = std::mem::replace(&mut self.rec, RecState::Stopping)
         else {
-            then(self, cx);
+            // Not recording (Starting is handled by stop_after_start).
+            if matches!(self.rec, RecState::Stopping) {
+                return;
+            }
             return;
         };
         crate::set_menubar_live(None, cx);
@@ -383,7 +417,6 @@ impl AppModel {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.rec = RecState::Idle;
                 this.silent = None;
                 match result {
                     Ok(Some(saved)) => this.ingest_saved(saved, cx),
@@ -394,8 +427,11 @@ impl AppModel {
                         cx,
                     ),
                 }
+                // Idle only after the ingest is counted, so a quit request in
+                // between still waits for it.
+                this.rec = RecState::Idle;
                 cx.notify();
-                then(this, cx);
+                this.maybe_quit(cx);
             });
         });
         self._tasks.push(task);
@@ -406,62 +442,74 @@ impl AppModel {
         let Some(lib) = self.library().cloned() else {
             self.notify_user(
                 NoticeKind::Error,
-                format!("资料库不可用，录音保留在 {}", saved.m4a_path.display()),
+                format!(
+                    "资料库不可用，录音保留在 {}，下次启动时会再放进资料库",
+                    saved.m4a_path.display()
+                ),
                 cx,
             );
             return;
         };
-        let title = format!("录音 {}", saved.started_at.format("%Y-%m-%d %H:%M"));
-        let meta = Meta {
-            title: title.clone(),
-            created_at: saved.started_at.fixed_offset(),
-            duration_ms: saved.duration_ms,
-            source: Source::Recorded,
-            mime: "audio/mp4".into(),
-            recovered: saved.recovered,
-            ..Default::default()
-        };
-        let path = saved.m4a_path.clone();
+        let title = meta_for_saved(&saved).title;
         let recovered = saved.recovered;
+        self.pending_ingests += 1;
         let task = cx.spawn(async move |this, cx| {
             let lib2 = lib.clone();
+            let path = saved.m4a_path.clone();
             let r = cx
                 .background_executor()
-                .spawn(async move { lib2.create_recording(&path, "m4a", meta, true) })
+                .spawn(async move { ingest_blocking(&lib2, &saved) })
                 .await;
-            let _ = this.update(cx, |this, cx| match r {
-                Ok(id) => {
-                    let what = if recovered {
-                        "已恢复上次中断的录音"
-                    } else {
-                        "录音已保存"
-                    };
-                    this.notify_user(NoticeKind::Success, format!("{what}：{title}"), cx);
-                    if let Some(p) = &this.pipeline {
-                        p.on_recording_added(&id);
+            let _ = this.update(cx, |this, cx| {
+                this.pending_ingests -= 1;
+                match r {
+                    Ok(id) => {
+                        let what = if recovered {
+                            "已恢复上次中断的录音"
+                        } else {
+                            "录音已保存"
+                        };
+                        this.notify_user(NoticeKind::Success, format!("{what}：{title}"), cx);
+                        if let Some(p) = &this.pipeline {
+                            p.on_recording_added(&id);
+                        }
                     }
-                }
-                Err(e) => this.notify_user(
-                    NoticeKind::Error,
-                    format!(
-                        "无法把录音放进资料库：{e}。文件保留在 {}",
-                        saved.m4a_path.display()
+                    Err(e) => this.notify_user(
+                        NoticeKind::Error,
+                        format!(
+                            "无法把录音放进资料库：{e}。文件保留在 {}，下次启动时会重试",
+                            path.display()
+                        ),
+                        cx,
                     ),
-                    cx,
-                ),
+                }
+                this.maybe_quit(cx);
             });
         });
         self._tasks.push(task);
     }
 
+    /// Converts leftover journals and picks up M4As that never made it into
+    /// the library (e.g. the app was quit mid-ingest).
     fn recover_orphans(&mut self, cx: &mut Context<Self>) {
         let journal = self.journal_dir();
         let task = cx.spawn(async move |this, cx| {
-            let results = cx
+            let (results, stranded) = cx
                 .background_executor()
-                .spawn(async move { Recorder::recover_orphans(&journal) })
+                .spawn(async move {
+                    let results = Recorder::recover_orphans(&journal);
+                    let fresh: Vec<PathBuf> = results
+                        .iter()
+                        .filter_map(|r| r.as_ref().ok().map(|s| s.m4a_path.clone()))
+                        .collect();
+                    let stranded = stranded_m4as(&journal, &fresh);
+                    (results, stranded)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                for saved in stranded {
+                    this.ingest_saved(saved, cx);
+                }
                 for r in results {
                     match r {
                         Ok(saved) => this.ingest_saved(saved, cx),
@@ -539,4 +587,58 @@ fn live_of(h: &Arc<Mutex<Option<RecordingHandle>>>) -> Option<LiveStatus> {
         mic: h.levels.mic(),
         system: h.levels.system(),
     })
+}
+
+/// Library metadata for a finished recording.
+pub fn meta_for_saved(saved: &Saved) -> Meta {
+    Meta {
+        title: format!("录音 {}", saved.started_at.format("%Y-%m-%d %H:%M")),
+        created_at: saved.started_at.fixed_offset(),
+        duration_ms: saved.duration_ms,
+        source: Source::Recorded,
+        mime: "audio/mp4".into(),
+        recovered: saved.recovered,
+        ..Default::default()
+    }
+}
+
+/// Moves a saved M4A into the library (blocking).
+pub fn ingest_blocking(lib: &Library, saved: &Saved) -> Result<String, String> {
+    lib.create_recording(&saved.m4a_path, "m4a", meta_for_saved(saved), true)
+        .map_err(|e| e.to_string())
+}
+
+/// `<start>_<end>.m4a` files in the journal dir that are not in `skip`.
+fn stranded_m4as(journal: &Path, skip: &[PathBuf]) -> Vec<Saved> {
+    let Ok(entries) = std::fs::read_dir(journal) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.extension().and_then(|x| x.to_str()) != Some("m4a") || skip.contains(&p) {
+            continue;
+        }
+        let stem = p.file_stem().and_then(|x| x.to_str()).unwrap_or_default();
+        let started =
+            chrono::NaiveDateTime::parse_from_str(stem.get(..14).unwrap_or(""), "%Y%m%d%H%M%S")
+                .ok()
+                .and_then(|n| n.and_local_timezone(chrono::Local).single())
+                .or_else(|| {
+                    e.metadata()
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .map(chrono::DateTime::<chrono::Local>::from)
+                });
+        let Some(started_at) = started else { continue };
+        log::info!("found stranded recording {}", p.display());
+        out.push(Saved {
+            duration_ms: an_store::import::audio_duration_ms(&p).unwrap_or(0),
+            m4a_path: p,
+            started_at,
+            frames: 0,
+            recovered: true,
+        });
+    }
+    out
 }

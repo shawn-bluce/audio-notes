@@ -36,10 +36,21 @@ impl KeyKind {
 pub struct KeyStore {
     asr: RwLock<Option<String>>,
     deepseek: RwLock<Option<String>>,
+    memory_only: bool,
 }
 
 impl KeyStore {
     pub fn load() -> KeyStore {
+        // Development only: take keys from the environment and never touch
+        // the Keychain (scripts/dev-run.sh with AUDIO_NOTES_DEV_KEYS=1).
+        if std::env::var_os("AUDIO_NOTES_DEV_KEYS").is_some() {
+            let env = |n: &str| std::env::var(n).ok().filter(|s| !s.trim().is_empty());
+            return KeyStore {
+                asr: RwLock::new(env("ASR_API_KEY")),
+                deepseek: RwLock::new(env("DEEPSEEK_API_KEY")),
+                memory_only: true,
+            };
+        }
         let read = |k: KeyKind| {
             get_generic_password(SERVICE, k.account())
                 .ok()
@@ -49,6 +60,7 @@ impl KeyStore {
         KeyStore {
             asr: RwLock::new(read(KeyKind::Asr)),
             deepseek: RwLock::new(read(KeyKind::DeepSeek)),
+            memory_only: false,
         }
     }
 
@@ -70,6 +82,10 @@ impl KeyStore {
     /// Saves (or with an empty value, clears) a key.
     pub fn set(&self, k: KeyKind, value: &str) -> Result<(), String> {
         let value = value.trim();
+        if self.memory_only {
+            *self.slot(k).write().unwrap() = (!value.is_empty()).then(|| value.to_string());
+            return Ok(());
+        }
         if value.is_empty() {
             match delete_generic_password(SERVICE, k.account()) {
                 Ok(()) => {}

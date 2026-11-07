@@ -16,6 +16,10 @@ pub struct SettingsView {
     asr_key: Entity<InputState>,
     llm_key: Entity<InputState>,
     model_input: Entity<InputState>,
+    /// The user typed in the model field since it was last loaded/saved.
+    model_dirty: bool,
+    /// Model name last loaded into the field.
+    loaded_model: String,
     _subs: Vec<Subscription>,
 }
 
@@ -58,6 +62,8 @@ impl SettingsView {
             asr_key,
             llm_key,
             model_input,
+            model_dirty: false,
+            loaded_model: String::new(),
             _subs: subs,
         };
         this.refresh(window, cx);
@@ -114,32 +120,34 @@ impl SettingsView {
         self.save_key(k, cx);
     }
 
-    fn update_settings(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Settings)) {
-        let Some(lib) = model(cx).read(cx).library().cloned() else {
-            notice(cx, NoticeKind::Error, "资料库不可用");
-            return;
-        };
-        let mut s = lib.settings();
-        f(&mut s);
-        lib_write(cx, "保存设置", move |lib| lib.set_settings(&s));
+    fn update_settings(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Settings) + Send + 'static,
+    ) {
+        lib_write(cx, "保存设置", move |lib| lib.update_settings(f));
     }
 
     fn save_model(&mut self, cx: &mut Context<Self>) {
+        if !self.model_dirty {
+            return;
+        }
+        self.model_dirty = false;
         let v = self.model_input.read(cx).value().trim().to_string();
         let v = if v.is_empty() {
             an_store::DEFAULT_MODEL.to_string()
         } else {
             v
         };
-        let cur = model(cx).read(cx).library().map(|l| l.settings().model);
-        if cur.as_deref() == Some(v.as_str()) {
-            return;
-        }
         if v.chars().count() > 100 || v.chars().any(char::is_control) {
             notice(cx, NoticeKind::Error, "模型名不合法");
             return;
         }
-        self.update_settings(cx, |s| s.model = v);
+        if v == self.loaded_model {
+            return;
+        }
+        self.loaded_model = v.clone();
+        self.update_settings(cx, move |s| s.model = v);
     }
 
     fn key_row(&self, k: KeyKind, cx: &mut Context<Self>) -> AnyElement {
@@ -229,7 +237,7 @@ impl Render for SettingsView {
             };
             b.on_click(cx.listener(move |this, _, _, cx| {
                 let e3 = e2.clone();
-                this.update_settings(cx, |s| s.effort = e3);
+                this.update_settings(cx, move |s| s.effort = e3);
             }))
         }));
 
@@ -260,7 +268,7 @@ impl Render for SettingsView {
                     .label("保存或导入后自动语音识别")
                     .on_change(cx.listener(|this, v: &bool, _, cx| {
                         let v = *v;
-                        this.update_settings(cx, |s| s.auto_transcribe = v);
+                        this.update_settings(cx, move |s| s.auto_transcribe = v);
                     })),
             )
             .child(
@@ -269,7 +277,7 @@ impl Render for SettingsView {
                     .label("识别完成后自动 AI 总结")
                     .on_change(cx.listener(|this, v: &bool, _, cx| {
                         let v = *v;
-                        this.update_settings(cx, |s| s.auto_summarize = v);
+                        this.update_settings(cx, move |s| s.auto_summarize = v);
                     })),
             )
             .child(section("AI 总结（所有 Mac 共用）"))

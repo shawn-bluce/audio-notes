@@ -42,6 +42,8 @@ pub struct DetailView {
     pub(crate) editing_sentence: Option<usize>,
     pub(crate) sentence_input: Entity<InputState>,
     pub(crate) editing_speaker: Option<String>,
+    /// Transcript run the open edit belongs to.
+    pub(crate) editing_run: String,
     pub(crate) speaker_input: Entity<InputState>,
     pub(crate) scroll: ScrollHandle,
     _subs: Vec<Subscription>,
@@ -133,6 +135,7 @@ impl DetailView {
             editing_sentence: None,
             sentence_input,
             editing_speaker: None,
+            editing_run: String::new(),
             speaker_input,
             scroll: ScrollHandle::new(),
             _subs: subs,
@@ -401,10 +404,7 @@ impl DetailView {
                 .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                 .cancel_text("取消")
                 .on_ok(move |_, _, cx| {
-                    let p = player(cx);
-                    if p.read(cx).is_current(&id) {
-                        p.update(cx, |p, cx| p.pause_all(cx));
-                    }
+                    player(cx).update(cx, |p, cx| p.forget(&id, cx));
                     let id = id.clone();
                     lib_write(cx, "删除", move |lib| lib.delete(&id));
                     true
@@ -746,8 +746,12 @@ impl Render for DetailView {
                 .child("这条录音已被删除")
                 .into_any_element();
         };
-        if !self.tab_chosen && rec.summary.is_none() && rec.transcript.is_some() {
-            self.tab = DetailTab::Transcript;
+        if !self.tab_chosen {
+            self.tab = if rec.summary.is_none() && rec.transcript.is_some() {
+                DetailTab::Transcript
+            } else {
+                DetailTab::Summary
+            };
         }
         let m = model(cx).read(cx);
         let pipeline = m.pipeline.clone();

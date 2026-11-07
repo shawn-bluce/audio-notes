@@ -97,6 +97,8 @@ Available steps:
 - `tag:X`, `rename:X`, `dialog:summary|delete|asr`, `exportmd`
 - `menubar`, `quit`
 
+To run the real pipeline inside the debug app with keys from the environment (the Keychain is not touched): `AUDIO_NOTES_DEV_KEYS=1 ASR_API_KEY=… DEEPSEEK_API_KEY=… scripts/dev-run.sh`.
+
 To check the real external APIs (costs a little; keys come from environment variables and are never printed):
 
 ```bash
@@ -116,7 +118,7 @@ ASR_API_KEY=… DEEPSEEK_API_KEY=… cargo run -p an-services --example live -- 
 ## Verification status
 
 The following have been verified:
-- **Tests and lint:** all automated tests (about 170) pass, and clippy reports no warnings.
+- **Tests and lint:** all automated tests (about 165) pass, and clippy reports no warnings.
 - **Recording:** the full recording path was exercised in the debug build: start, menu bar timer and levels, stop, saving into the library, and the silence warning. Recovery after `kill -9` was also verified.
 - **Library:** importing (including rejection of unsupported formats and of files over 500 MB), playback and seeking, search highlighting, Markdown export, and hotword validation all work.
 - **Real APIs:** Doubao (authentication, inline upload, polling) and DeepSeek (structured summary) were each called once.
