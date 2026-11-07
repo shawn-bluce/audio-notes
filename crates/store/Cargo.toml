@@ -1,0 +1,24 @@
+[package]
+name = "an-store"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+an-core = { path = "../core" }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+rand = { workspace = true }
+log = { workspace = true }
+async-channel = { workspace = true }
+notify = "8"
+libc = "0.2"
+core-foundation = "0.10"
+core-foundation-sys = "0.8"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSFileManager", "NSURL", "NSError", "NSString", "NSHost", "NSDictionary", "NSValue"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }

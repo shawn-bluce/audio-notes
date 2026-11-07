@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>dev.audionotes.app</string>
+	<key>CFBundleName</key>
+	<string>AudioNotes</string>
+	<key>CFBundleDisplayName</key>
+	<string>AudioNotes</string>
+	<key>CFBundleExecutable</key>
+	<string>audio-notes</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleShortVersionString</key>
+	<string>__VERSION__</string>
+	<key>CFBundleVersion</key>
+	<string>__VERSION__</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>zh_CN</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.2</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.productivity</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>AudioNotes 需要使用麦克风录下你的声音。</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>AudioNotes 需要录制系统声音，以便录下会议中其他人的声音。</string>
+</dict>
+</plist>

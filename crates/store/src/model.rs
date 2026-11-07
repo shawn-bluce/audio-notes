@@ -1,0 +1,266 @@
+//! Library protocol v1: the JSON files inside `AudioNotes/`. These are shared
+//! between Macs through iCloud, so every field is optional on read (unknown or
+//! missing fields fall back to defaults) and names must stay stable.
+
+use std::collections::BTreeMap;
+
+use an_core::{Summary, Utterance};
+use chrono::{DateTime, FixedOffset, Utc};
+use serde::{Deserialize, Serialize};
+
+pub const LIBRARY_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LibraryFile {
+    pub version: u32,
+}
+
+pub use an_core::Source;
+
+/// `meta.json`: user-editable facts about one recording.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Meta {
+    pub title: String,
+    pub title_manual: bool,
+    /// RFC3339 with the recording Mac's offset.
+    pub created_at: DateTime<FixedOffset>,
+    pub duration_ms: u64,
+    pub source: Source,
+    pub mime: String,
+    pub tags: Vec<String>,
+    pub summary_context: String,
+    pub origin_device: String,
+    /// Set when the recording was recovered from a crashed session.
+    pub recovered: bool,
+}
+
+impl Default for Meta {
+    fn default() -> Self {
+        Meta {
+            title: String::new(),
+            title_manual: false,
+            created_at: DateTime::<Utc>::UNIX_EPOCH.fixed_offset(),
+            duration_ms: 0,
+            source: Source::Recorded,
+            mime: String::new(),
+            tags: Vec::new(),
+            summary_context: String::new(),
+            origin_device: String::new(),
+            recovered: false,
+        }
+    }
+}
+
+/// `transcript.json`: the result of one transcription run. Rewritten whole
+/// on every run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct TranscriptFile {
+    pub run_id: String,
+    pub utterances: Vec<Utterance>,
+    pub text: String,
+    /// The ASR service's full answer, verbatim.
+    pub raw: serde_json::Value,
+}
+
+/// `edits.json`: proofreading. Only applies to the transcript run it names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct EditsFile {
+    pub transcript_run: String,
+    pub speaker_names: BTreeMap<String, String>,
+    /// Speaker id marked as the user, "" for none.
+    pub me: String,
+    /// Sentence index -> replacement text ("" deletes the sentence).
+    pub overrides: BTreeMap<usize, String>,
+}
+
+impl EditsFile {
+    pub fn speakers(&self) -> an_core::Speakers {
+        an_core::Speakers {
+            names: self.speaker_names.clone(),
+            me: if self.me.is_empty() { None } else { Some(self.me.clone()) },
+        }
+    }
+}
+
+/// `summary.json`: one AI summary.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SummaryFile {
+    #[serde(flatten)]
+    pub summary: Summary,
+    pub model: String,
+    /// Transcription run this summary was made from.
+    pub transcript_run: String,
+    /// Summary run that produced it (guards against stale writes).
+    pub run_id: String,
+    pub created_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum StageState {
+    #[default]
+    Idle,
+    Queued,
+    Running,
+    Done,
+    Failed,
+}
+
+impl StageState {
+    pub fn is_active(self) -> bool {
+        matches!(self, StageState::Queued | StageState::Running)
+    }
+}
+
+/// The Mac executing a stage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Holder {
+    pub device_id: String,
+    pub device_name: String,
+}
+
+/// State of one processing stage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Stage {
+    pub state: StageState,
+    pub error: String,
+    pub run_id: String,
+    pub holder: Option<Holder>,
+    pub heartbeat_at: Option<DateTime<Utc>>,
+    pub attempts: u32,
+    pub next_at: Option<DateTime<Utc>>,
+    /// ASR task id once submitted.
+    pub task_id: String,
+    pub submitted_at: Option<DateTime<Utc>>,
+}
+
+/// `job.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct JobFile {
+    pub transcription: Stage,
+    pub summary: Stage,
+}
+
+/// Reasoning effort accepted by the summarizer.
+pub const EFFORTS: [&str; 4] = ["none", "low", "high", "max"];
+pub const DEFAULT_MODEL: &str = "deepseek-flash";
+pub const DEFAULT_EFFORT: &str = "low";
+
+/// `settings.json`, shared by every Mac.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Settings {
+    pub auto_transcribe: bool,
+    pub auto_summarize: bool,
+    pub model: String,
+    pub effort: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            auto_transcribe: false,
+            auto_summarize: false,
+            model: DEFAULT_MODEL.to_string(),
+            effort: DEFAULT_EFFORT.to_string(),
+        }
+    }
+}
+
+impl Settings {
+    /// Lenient parse: anything missing or unrecognized falls back to its
+    /// default (automation off), never failing the whole file.
+    pub fn from_json(bytes: &[u8]) -> Settings {
+        let mut s = Settings::default();
+        let Ok(serde_json::Value::Object(map)) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+            return s;
+        };
+        if let Some(serde_json::Value::Bool(b)) = map.get("auto_transcribe") {
+            s.auto_transcribe = *b;
+        }
+        if let Some(serde_json::Value::Bool(b)) = map.get("auto_summarize") {
+            s.auto_summarize = *b;
+        }
+        if let Some(serde_json::Value::String(m)) = map.get("model") {
+            let m = m.trim();
+            if !m.is_empty() && m.len() <= 100 && !m.chars().any(char::is_control) {
+                s.model = m.to_string();
+            }
+        }
+        if let Some(serde_json::Value::String(e)) = map.get("effort")
+            && EFFORTS.contains(&e.as_str())
+        {
+            s.effort = e.clone();
+        }
+        s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_defaults_on_garbage() {
+        assert_eq!(Settings::from_json(b"not json"), Settings::default());
+        assert_eq!(Settings::from_json(b"[]"), Settings::default());
+    }
+
+    #[test]
+    fn settings_unknown_effort_falls_back() {
+        let s = Settings::from_json(br#"{"effort":"extreme","auto_transcribe":true}"#);
+        assert_eq!(s.effort, "low");
+        assert!(s.auto_transcribe);
+        assert!(!s.auto_summarize);
+    }
+
+    #[test]
+    fn settings_wrong_types_fall_back() {
+        let s = Settings::from_json(br#"{"auto_summarize":"yes","model":"","effort":"max"}"#);
+        assert!(!s.auto_summarize);
+        assert_eq!(s.model, DEFAULT_MODEL);
+        assert_eq!(s.effort, "max");
+    }
+
+    #[test]
+    fn meta_tolerates_missing_fields() {
+        let m: Meta = serde_json::from_str(r#"{"title":"x","created_at":"2026-11-06T14:30:12+08:00"}"#).unwrap();
+        assert_eq!(m.title, "x");
+        assert_eq!(m.source, Source::Recorded);
+        assert!(m.tags.is_empty());
+    }
+
+    #[test]
+    fn summary_file_flattens_summary() {
+        let json = r#"{"title":"T","summary":"S","key_points":["a"],"model":"m","transcript_run":"r1","run_id":"s1"}"#;
+        let f: SummaryFile = serde_json::from_str(json).unwrap();
+        assert_eq!(f.summary.title, "T");
+        assert_eq!(f.summary.key_points, vec!["a"]);
+        assert!(f.summary.action_items.is_empty());
+        assert_eq!(f.transcript_run, "r1");
+        let back = serde_json::to_value(&f).unwrap();
+        assert_eq!(back["title"], "T");
+    }
+
+    #[test]
+    fn edits_overrides_roundtrip() {
+        let mut e = EditsFile { transcript_run: "r".into(), ..Default::default() };
+        e.overrides.insert(3, "fixed".into());
+        let json = serde_json::to_string(&e).unwrap();
+        let back: EditsFile = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.overrides.get(&3).map(String::as_str), Some("fixed"));
+    }
+
+    #[test]
+    fn stage_state_lowercase() {
+        let s = Stage { state: StageState::Running, ..Default::default() };
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["state"], "running");
+    }
+}
