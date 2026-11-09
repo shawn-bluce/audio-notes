@@ -18,6 +18,8 @@ lines = [
     ("1", "那你周五前给一个详细的方案吧。"), ("3", "研发这边需要再加两台训练机。"),
     ("2", "我同意，但是要先跟财务确认额度。"), ("1", "那就这么定，下周一再碰一次。"),
 ] * 6
+TEMPLATES = ["meeting", "memo", "interview", "lecture", None]
+n_summaries = 0
 tags_pool = ["周会", "预算", "鲲穹", "访谈", "Meeting", "招聘", "一对一", "产品评审", "客户"]
 
 def stage(state, run="", holder=None, hb=None, err=""):
@@ -53,6 +55,13 @@ for i in range(20):
                                      {"task": "给出详细预算方案", "owner": "你", "due": "周五（2026-11-13）", "mine": True}],
                     "attention": ["老张希望你周五前给出方案，这是对你的明确期待。"],
                     "model": "deepseek-flash", "transcript_run": run, "run_id": srun, "created_at": now.isoformat()}
+            # Cycle through the summary templates; None = an old summary
+            # written before templates existed (shown as Meeting).
+            tpl = TEMPLATES[n_summaries % len(TEMPLATES)]
+            n_summaries += 1
+            if tpl:
+                summ["template"] = tpl
+                meta["summary_template"] = tpl
             json.dump(summ, open(f"{d}/summary.json", "w"), ensure_ascii=False)
     if i == 1:
         job["summary"] = stage("running", srun, {"device_id": "other", "device_name": "办公室 iMac"}, now.astimezone(datetime.timezone.utc).isoformat())

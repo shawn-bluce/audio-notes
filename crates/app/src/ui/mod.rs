@@ -1,8 +1,11 @@
 pub mod actions;
 pub mod detail;
 pub mod hotwords;
+pub mod icons;
 pub mod main_view;
+pub mod ops;
 pub mod player;
 pub mod settings;
+pub mod style;
 mod transcript;
 pub mod util;

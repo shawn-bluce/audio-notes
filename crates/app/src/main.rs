@@ -4,12 +4,13 @@ mod debug;
 mod keychain;
 mod logging;
 mod menubar;
+mod notify;
 mod pipeline_glue;
 mod player;
+mod probe;
 mod state;
 mod ui;
 
-use gpui_kit::component::Theme;
 use gpui_kit::*;
 use menubar::{MenuBar, MenuCommand};
 use state::{AppModel, GlobalModel, NoticeKind, model};
@@ -71,14 +72,19 @@ fn open_main(cx: &mut App, page: Option<Page>) {
         window_min_size: Some(size(px(780.), px(480.))),
         titlebar: Some(TitlebarOptions {
             title: Some("AudioNotes".into()),
-            ..Default::default()
+            appears_transparent: true,
+            traffic_light_position: Some(point(
+                px(ui::style::TRAFFIC_LIGHTS.0),
+                px(ui::style::TRAFFIC_LIGHTS.1),
+            )),
         }),
+        window_background: WindowBackgroundAppearance::Blurred,
         ..Default::default()
     };
     let opened = gpui_kit::open_window(opts, cx, |window, cx| {
-        Theme::sync_system_appearance(Some(window), cx);
+        ui::style::apply_theme(Some(window), cx);
         window
-            .observe_window_appearance(|w, cx| Theme::sync_system_appearance(Some(w), cx))
+            .observe_window_appearance(|w, cx| ui::style::apply_theme(Some(w), cx))
             .detach();
         cx.new(|cx| {
             let mut v = MainView::new(window, cx);
@@ -155,10 +161,65 @@ fn handle_menu(cmd: MenuCommand, cx: &mut App) {
     }
 }
 
+/// Whether the user is looking at recording `id` right now: the main window
+/// is frontmost and shows it.
+fn is_viewing(id: &str, cx: &mut App) -> bool {
+    let Some((h, v)) = cx.global::<MainWindow>().0.clone() else {
+        return false;
+    };
+    h.update(cx, |_, window, cx| {
+        window.is_window_active() && v.read(cx).showing() == Some(id)
+    })
+    .unwrap_or(false)
+}
+
+/// A stage run ended on this Mac: notify, unless the user is looking at
+/// that recording (the view already shows the new state).
+pub fn notify_stage_end(ev: &an_pipeline::StageEvent, cx: &mut App) {
+    let (stage, target, body) = notify::content(ev);
+    if is_viewing(&ev.id, cx) {
+        log::info!("notification for {} {stage} skipped: being viewed", ev.id);
+        return;
+    }
+    // Committed before the event was sent, so this is the new title.
+    let Some(title) = model(cx).read(cx).get(&ev.id).map(|r| r.meta.title.clone()) else {
+        return;
+    };
+    cx.global::<notify::Notifier>()
+        .post(&ev.id, stage, target, &title, &body);
+}
+
+/// A notification was clicked, or the notification permission changed.
+fn handle_notify(ev: notify::NotifyEvent, cx: &mut App) {
+    match ev {
+        notify::NotifyEvent::StatusChanged => cx.refresh_windows(),
+        notify::NotifyEvent::Opened { recording, target } => {
+            open_main(cx, None);
+            let exists = model(cx)
+                .read(cx)
+                .library()
+                .is_some_and(|l| l.get(&recording).is_some());
+            if !exists {
+                return;
+            }
+            let tab = match target {
+                notify::Target::Summary => Some(ui::detail::DetailTab::Summary),
+                notify::Target::Transcript => Some(ui::detail::DetailTab::Transcript),
+                notify::Target::Stage => None,
+            };
+            if let Some((h, v)) = cx.global::<MainWindow>().0.clone() {
+                let _ = h.update(cx, |_, window, cx| {
+                    v.update(cx, |v, cx| v.select(&recording, tab, window, cx))
+                });
+            }
+        }
+    }
+}
+
 fn main() {
     logging::init();
     log::info!("AudioNotes {} starting", env!("CARGO_PKG_VERSION"));
-    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    let app = gpui_kit::application().with_assets(ui::icons::AppAssets);
     app.on_reopen(|cx| open_main(cx, None));
     app.run(|cx| {
         gpui_kit::init(cx);
@@ -263,6 +324,15 @@ fn main() {
         })
         .detach();
 
+        let (notifier, notify_rx) = notify::Notifier::new();
+        cx.set_global(notifier);
+        cx.spawn(async move |cx| {
+            while let Ok(ev) = notify_rx.recv().await {
+                cx.update(|cx| handle_notify(ev, cx));
+            }
+        })
+        .detach();
+
         cx.on_window_closed(|cx, id| {
             let gone = cx
                 .global::<MainWindow>()
@@ -348,7 +418,12 @@ fn run_script(script: String, cx: &mut App) {
                 match cmd {
                     "snap" => {
                         let p = dir.join(format!("{arg}.png"));
-                        let ok = debug::snapshot(&p);
+                        let ok = match win.clone() {
+                            Some((h, _)) => h
+                                .update(cx, |_, window, cx| debug::snapshot_window(window, cx, &p))
+                                .unwrap_or(false),
+                            None => false,
+                        };
                         eprintln!("SCRIPT snap {} {}", p.display(), if ok { "ok" } else { "FAILED" });
                     }
                     "select" => with_view(cx, &|v, w, cx| v.select_index(arg.parse().unwrap_or(0), w, cx)),
@@ -381,6 +456,13 @@ fn run_script(script: String, cx: &mut App) {
                             ui::player::player(cx).update(cx, |p, cx| p.toggle(&id, audio, cx));
                         }
                     }),
+                    "speaker" | "speakername" | "speakerstep" | "speakeronly" | "speakerreset" => {
+                        with_view(cx, &|v, w, cx| {
+                            if let Some(d) = v.detail() {
+                                d.update(cx, |d, cx| d.debug_speaker(cmd, &arg, w, cx));
+                            }
+                        })
+                    }
                     "tag" => with_view(cx, &|v, w, cx| {
                         if let Some(d) = v.detail() {
                             d.update(cx, |d, cx| d.add_tag(&arg, w, cx));
@@ -416,10 +498,97 @@ fn run_script(script: String, cx: &mut App) {
                         let id = v.detail().map(|d| d.read(cx).id.clone());
                         let p = model(cx).read(cx).pipeline.clone();
                         if let (Some(id), Some(p)) = (id, p) {
-                            let r = if cmd == "runasr" { p.run_transcription(&id) } else { p.run_summary(&id, &arg) };
+                            let r = if cmd == "runasr" {
+                                p.run_transcription(&id)
+                            } else {
+                                // runsummary:TEMPLATE|CONTEXT (template optional).
+                                let (t, ctx) = arg.split_once('|').unwrap_or(("", arg.as_str()));
+                                p.run_summary(&id, ctx, an_core::SummaryTemplate::from_id_or_default(t))
+                            };
                             eprintln!("SCRIPT {cmd} {id}: {r:?}");
                         }
                     }),
+                    "click" | "rclick" => {
+                        // click:X,Y in window points (top-left origin).
+                        let mut it = arg.split(',').filter_map(|v| v.trim().parse::<f32>().ok());
+                        if let (Some(x), Some(y), Some((h, _))) = (it.next(), it.next(), win.clone()) {
+                            let button = if cmd == "rclick" { MouseButton::Right } else { MouseButton::Left };
+                            let position = point(px(x), px(y));
+                            let _ = h.update(cx, |_, window, cx| {
+                                // Hit testing uses the last drawn frame, which may be
+                                // stale while the display sleeps: draw one first.
+                                window.draw(cx).clear(cx);
+                                window.dispatch_event(
+                                    PlatformInput::MouseMove(MouseMoveEvent {
+                                        position,
+                                        pressed_button: None,
+                                        modifiers: Modifiers::default(),
+                                    }),
+                                    cx,
+                                );
+                                window.dispatch_event(
+                                    PlatformInput::MouseDown(MouseDownEvent {
+                                        button,
+                                        position,
+                                        modifiers: Modifiers::default(),
+                                        click_count: 1,
+                                        first_mouse: false,
+                                    }),
+                                    cx,
+                                );
+                                window.dispatch_event(
+                                    PlatformInput::MouseUp(MouseUpEvent {
+                                        button,
+                                        position,
+                                        modifiers: Modifiers::default(),
+                                        click_count: 1,
+                                    }),
+                                    cx,
+                                );
+                            });
+                        }
+                    }
+                    "notify-status" => eprintln!("SCRIPT notify-status {:?}", cx.global::<notify::Notifier>().status()),
+                    "stage-end" => {
+                        // stage-end:<id|selected>:<summary|transcription|auto|silent|fail>
+                        use an_pipeline::{StageEnd, StageEvent, StageKind};
+                        let (who, kind) = arg.rsplit_once(':').unwrap_or((arg.as_str(), "summary"));
+                        let id = if who == "selected" {
+                            main_view(cx).and_then(|v| v.read(cx).showing().map(str::to_string))
+                        } else {
+                            Some(who.to_string())
+                        };
+                        let (stage, end) = match kind {
+                            "transcription" => (StageKind::Transcription, StageEnd::TranscriptionDone { speech: true, summary_started: false }),
+                            "auto" => (StageKind::Transcription, StageEnd::TranscriptionDone { speech: true, summary_started: true }),
+                            "silent" => (StageKind::Transcription, StageEnd::TranscriptionDone { speech: false, summary_started: false }),
+                            "fail" => (StageKind::Summary, StageEnd::Failed { error: "余额不足（Insufficient Balance）".into() }),
+                            _ => (StageKind::Summary, StageEnd::SummaryDone),
+                        };
+                        match id {
+                            Some(id) => notify_stage_end(&StageEvent { id, stage, end }, cx),
+                            None => eprintln!("SCRIPT stage-end: no recording"),
+                        }
+                    }
+                    "scroll" => {
+                        // scroll:X,Y,DY in window points; negative DY scrolls down.
+                        let v: Vec<f32> = arg.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+                        if let (&[x, y, dy], Some((h, _))) = (v.as_slice(), win.clone()) {
+                            let _ = h.update(cx, |_, window, cx| {
+                                window.draw(cx).clear(cx);
+                                window.dispatch_event(
+                                    PlatformInput::Scroll(ScrollEvent {
+                                        position: point(px(x), px(y)),
+                                        delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                                        modifiers: Modifiers::default(),
+                                        touch_phase: TouchPhase::Moved,
+                                        source: ScrollSource::Pointer,
+                                    }),
+                                    cx,
+                                );
+                            });
+                        }
+                    }
                     "quitask" => request_quit(cx),
                     "menubar" => eprintln!("SCRIPT menubar {}", cx.global::<Bar>().0.describe()),
                     "open" => open_main(cx, None),

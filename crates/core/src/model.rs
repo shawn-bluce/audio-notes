@@ -43,7 +43,12 @@ pub struct Summary {
     pub attention: Vec<String>,
 }
 
-/// User's proofreading of speakers: names and which speaker is the user.
+/// User's proofreading of speakers: names, which speaker is the user, and
+/// speakers merged into another one (the ASR split one person in two).
+///
+/// Everything is keyed by ASR speaker ids, so the recognized utterances are
+/// never modified and [`Speakers::reset`] / [`Speakers::reset_all`] restore
+/// exactly what the ASR returned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Speakers {
@@ -51,6 +56,9 @@ pub struct Speakers {
     pub names: BTreeMap<String, String>,
     /// Speaker id of the user ("我"), if any.
     pub me: Option<String>,
+    /// Merged speaker id -> the speaker it now counts as. Kept flat: a
+    /// target is never itself merged.
+    pub merges: BTreeMap<String, String>,
 }
 
 /// Per-sentence corrections: utterance index -> corrected text. An empty
@@ -162,6 +170,94 @@ impl Speakers {
         self.me = speaker.filter(|s| !s.is_empty()).map(str::to_owned);
     }
 
+    /// The speaker `speaker` counts as after merges (itself if not merged).
+    pub fn resolve<'a>(&'a self, speaker: &'a str) -> &'a str {
+        let mut cur = speaker;
+        // Bounded walk: tolerate chains or cycles from a hand-edited file.
+        for _ in 0..8 {
+            match self.merges.get(cur) {
+                Some(next) if next != cur && !next.is_empty() => cur = next,
+                _ => break,
+            }
+        }
+        cur
+    }
+
+    /// Speaker ids merged into `speaker` (resolved first), sorted.
+    pub fn merged_into(&self, speaker: &str) -> Vec<&str> {
+        let root = self.resolve(speaker);
+        self.merges
+            .keys()
+            .filter(|k| k.as_str() != root && self.resolve(k) == root)
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// Merges `from` into `into` (both resolved first): from now on every
+    /// sentence of `from`, and of anyone already merged into it, counts as
+    /// `into`. `from`'s own name is dropped; if `from` was "我", `into`
+    /// becomes "我". Returns false (and changes nothing) when they already
+    /// are the same speaker or either id is empty.
+    pub fn merge(&mut self, from: &str, into: &str) -> bool {
+        let from = self.resolve(from).to_owned();
+        let into = self.resolve(into).to_owned();
+        if from.is_empty() || into.is_empty() || from == into {
+            return false;
+        }
+        for target in self.merges.values_mut() {
+            if *target == from {
+                *target = into.clone();
+            }
+        }
+        self.merges.insert(from.clone(), into.clone());
+        self.names.remove(&from);
+        if self.me.as_deref() == Some(from.as_str()) {
+            self.me = Some(into);
+        }
+        true
+    }
+
+    /// Whether the user changed anything about `speaker` (resolved): a
+    /// name, "我", or speakers merged into it.
+    pub fn is_marked(&self, speaker: &str) -> bool {
+        let root = self.resolve(speaker);
+        self.name(root).is_some() || self.is_me(root) || !self.merged_into(root).is_empty()
+    }
+
+    /// Restores `speaker` (resolved) and everyone merged into it to what the
+    /// ASR returned: no names, not "我", merges undone.
+    pub fn reset(&mut self, speaker: &str) {
+        let root = self.resolve(speaker).to_owned();
+        for id in self
+            .merged_into(&root)
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+        {
+            self.merges.remove(&id);
+            self.names.remove(&id);
+            if self.me.as_deref() == Some(id.as_str()) {
+                self.me = None;
+            }
+        }
+        self.names.remove(&root);
+        if self.me.as_deref() == Some(root.as_str()) {
+            self.me = None;
+        }
+    }
+
+    /// Restores every speaker to what the ASR returned.
+    pub fn reset_all(&mut self) {
+        *self = Speakers::default();
+    }
+
+    /// Nothing was changed: speakers are exactly as recognized.
+    pub fn is_default(&self) -> bool {
+        self.names.values().all(|n| n.trim().is_empty())
+            && self.me.as_deref().is_none_or(str::is_empty)
+            && self.merges.is_empty()
+    }
+
     /// How `speaker`, numbered `n` (1-based, by first appearance), is shown:
     /// the user as "我" ("名字（我）" when also named), a named speaker by
     /// name, anyone else as "说话人 N".
@@ -186,6 +282,7 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
             me: me.map(str::to_owned),
+            ..Default::default()
         }
     }
 
@@ -215,6 +312,73 @@ mod tests {
         assert!(sp.is_me("2") && !sp.is_me("1"));
         sp.set_me(None);
         assert_eq!(sp.me, None);
+    }
+
+    #[test]
+    fn merge_resolves_and_moves_me() {
+        let mut sp = speakers(&[("1", "小明"), ("2", "小明"), ("3", "老王")], Some("2"));
+        assert!(sp.merge("2", "1"));
+        assert_eq!(sp.resolve("2"), "1");
+        assert_eq!(sp.resolve("1"), "1");
+        assert_eq!(sp.resolve("9"), "9");
+        assert_eq!(
+            sp.name("2"),
+            None,
+            "the merged speaker's own name is dropped"
+        );
+        assert!(sp.is_me("1"), "\"我\" follows the merge");
+        assert!(!sp.merge("2", "1"), "already merged");
+        assert!(!sp.merge("1", "1"));
+        assert!(!sp.merge("", "1"));
+        assert_eq!(sp.merged_into("1"), ["2"]);
+        assert_eq!(sp.merged_into("2"), ["2"], "resolved to its group first");
+        // Merging the merged group again re-points everyone (kept flat).
+        assert!(sp.merge("1", "3"));
+        assert_eq!(sp.merges.get("2").map(String::as_str), Some("3"));
+        assert_eq!(sp.merges.get("1").map(String::as_str), Some("3"));
+        assert_eq!(sp.merged_into("3"), ["1", "2"]);
+        assert!(sp.is_me("3"));
+        assert_eq!(sp.name("1"), None);
+        // Merging into a merged id targets its group.
+        let mut sp = speakers(&[], None);
+        sp.merge("2", "1");
+        sp.merge("3", "2");
+        assert_eq!(sp.merges.get("3").map(String::as_str), Some("1"));
+    }
+
+    #[test]
+    fn resolve_tolerates_cycles() {
+        let mut sp = Speakers::default();
+        sp.merges.insert("1".into(), "2".into());
+        sp.merges.insert("2".into(), "1".into());
+        let r = sp.resolve("1");
+        assert!(r == "1" || r == "2");
+    }
+
+    #[test]
+    fn reset_one_speaker_and_all() {
+        let mut sp = speakers(&[("1", "小明"), ("3", "老王")], Some("2"));
+        sp.merge("2", "1");
+        sp.merge("4", "3");
+        assert!(sp.is_marked("1") && sp.is_marked("2") && sp.is_marked("3"));
+        assert!(!sp.is_marked("5"));
+        // Resetting via a merged id resets its whole group.
+        sp.reset("2");
+        assert_eq!(sp.name("1"), None);
+        assert_eq!(sp.me, None);
+        assert_eq!(sp.resolve("2"), "2");
+        assert!(!sp.is_marked("1"));
+        assert_eq!(sp.name("3"), Some("老王"), "other speakers are untouched");
+        assert_eq!(sp.resolve("4"), "3");
+        assert!(!sp.is_default());
+        sp.reset_all();
+        assert!(sp.is_default());
+        assert!(speakers(&[("1", " ")], None).is_default());
+        let mut only_merge = Speakers::default();
+        only_merge.merge("2", "1");
+        assert!(!only_merge.is_default());
+        assert!(only_merge.is_marked("1"));
+        assert!(!only_merge.is_default());
     }
 
     #[test]

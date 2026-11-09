@@ -201,6 +201,7 @@ fn summary_visible_only_for_current_runs() {
             transcript_run: "r1".into(),
             run_id: "s1".into(),
             created_at: None,
+            template: String::new(),
         })
     })
     .unwrap();

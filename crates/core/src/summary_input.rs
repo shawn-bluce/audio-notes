@@ -146,6 +146,7 @@ mod tests {
         let sp = Speakers {
             names: [("2".into(), "李四".into())].into(),
             me: Some("1".into()),
+            ..Default::default()
         };
         let overrides: Overrides = [(0, String::new()), (1, "您好。".into())].into();
         let got = build_input(

@@ -38,7 +38,7 @@ run: bundle ## Build the bundle and open it
 
 dev: ## Run the debug binary against a scratch library (no iCloud)
 	AUDIO_NOTES_LIBRARY=$(CURDIR)/target/dev-library AUDIO_NOTES_LOCAL=$(CURDIR)/target/dev-local \
-		RUST_LOG=info $(CARGO) run -p audio-notes
+		RUST_LOG=info $(CARGO) run -p audio-notes --features snapshot
 
 test: ## Run all unit and integration tests
 	$(CARGO) test --workspace

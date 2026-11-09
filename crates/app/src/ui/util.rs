@@ -2,8 +2,6 @@
 
 use an_pipeline::StageView;
 use an_store::Recording;
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 /// `12:34` / `1:02:03` for milliseconds.
@@ -43,34 +41,6 @@ pub fn tone_of(v: &StageView) -> Tone {
         StageView::Interrupted { .. } => Tone::Warn,
         StageView::Done => Tone::Ok,
         StageView::Failed(_) => Tone::Bad,
-    }
-}
-
-pub fn tone_color(t: Tone, cx: &App) -> Hsla {
-    let th = cx.theme();
-    match t {
-        Tone::Muted => th.muted_foreground.opacity(0.45),
-        Tone::Active => th.info,
-        Tone::Ok => th.success,
-        Tone::Bad => th.danger,
-        Tone::Warn => th.warning,
-    }
-}
-
-/// A small colored dot.
-pub fn dot(t: Tone, cx: &App) -> Div {
-    div().size(px(7.)).rounded_full().bg(tone_color(t, cx))
-}
-
-trait Opacity {
-    fn opacity(self, a: f32) -> Hsla;
-}
-impl Opacity for Hsla {
-    fn opacity(self, a: f32) -> Hsla {
-        Hsla {
-            a: self.a * a,
-            ..self
-        }
     }
 }
 

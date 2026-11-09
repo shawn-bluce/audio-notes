@@ -3,8 +3,10 @@
 //!
 //! Layout: an H1 title; a facts list (recording time with weekday,
 //! duration, source, tags, background note; missing ones omitted); with a
-//! summary, an "AI 总结" section (paragraphs, 值得关注, 重要结论, 待办 as
-//! task-list items with the user's own first, 要点, "由 <模型> 生成"); with
+//! summary, an "AI 总结" section (paragraphs, then the attention,
+//! conclusions, action items -- task-list items with the user's own first --
+//! and key points sections, titled as the summary's template names them, and
+//! "由 <模型> 按「<模板>」模板生成"); with
 //! a successful transcription, a "识别结果" section with a new paragraph,
 //! headed `**[m:ss] 标签**`, at every change of speaker.
 
@@ -13,6 +15,7 @@ use std::fmt::Write;
 use chrono::{DateTime, FixedOffset};
 
 use crate::model::{Source, Summary};
+use crate::template::SummaryTemplate;
 use crate::textfmt::{self, one_line};
 use crate::transcript::TranscriptView;
 
@@ -32,8 +35,9 @@ pub struct ExportNote<'a> {
     pub tags: &'a [String],
     /// The background note for the AI summary; "" for none.
     pub context: &'a str,
-    /// The finished summary and the model that wrote it.
-    pub summary: Option<(&'a Summary, &'a str)>,
+    /// The finished summary, the model that wrote it and the template it
+    /// was written with.
+    pub summary: Option<(&'a Summary, &'a str, SummaryTemplate)>,
     /// `Some` when speech recognition succeeded (possibly with no speech).
     pub transcript: Option<&'a TranscriptView>,
 }
@@ -60,7 +64,8 @@ pub fn markdown(n: &ExportNote<'_>) -> String {
         let _ = writeln!(b, "- 背景说明：{context}");
     }
 
-    if let Some((s, model)) = n.summary {
+    if let Some((s, model, template)) = n.summary {
+        let labels = template.labels();
         b.push_str("\n## AI 总结\n");
         let text = s.summary.trim();
         if !text.is_empty() {
@@ -68,10 +73,10 @@ pub fn markdown(n: &ExportNote<'_>) -> String {
             b.push_str(text);
             b.push('\n');
         }
-        list(&mut b, "值得关注", &s.attention);
-        list(&mut b, "重要结论", &s.conclusions);
+        list(&mut b, labels.attention, &s.attention);
+        list(&mut b, labels.conclusions, &s.conclusions);
         if !s.action_items.is_empty() {
-            b.push_str("\n### 待办\n\n");
+            let _ = write!(b, "\n### {}\n\n", labels.actions);
             for a in s.action_items_mine_first() {
                 let _ = write!(b, "- [ ] {}", one_line(&a.task));
                 let mut meta = Vec::new();
@@ -90,10 +95,10 @@ pub fn markdown(n: &ExportNote<'_>) -> String {
                 b.push('\n');
             }
         }
-        list(&mut b, "要点", &s.key_points);
+        list(&mut b, labels.key_points, &s.key_points);
         let model = model.trim();
         if !model.is_empty() {
-            let _ = write!(b, "\n*由 {model} 生成*\n");
+            let _ = write!(b, "\n*由 {model} 按「{}」模板生成*\n", template.name());
         }
     }
 
@@ -234,12 +239,13 @@ mod tests {
         let speakers = Speakers {
             names: [("7".into(), "张总".into())].into(),
             me: Some("2".into()),
+            ..Default::default()
         };
         let view = TranscriptView::new(&utts, &speakers, &Overrides::new());
         let got = markdown(&ExportNote {
             duration_ms: 185_000,
             context: "周会\n讨论排期",
-            summary: Some((&summary, "deepseek-flash")),
+            summary: Some((&summary, "deepseek-flash", SummaryTemplate::Meeting)),
             transcript: Some(&view),
             ..bare("Q4 规划")
         });
@@ -256,7 +262,7 @@ mod tests {
 
 定了日期。
 
-### 值得关注
+### 值得你关注
 
 - 压测时间紧
 
@@ -273,7 +279,7 @@ mod tests {
 
 - 先做转写
 
-*由 deepseek-flash 生成*
+*由 deepseek-flash 按「会议」模板生成*
 
 ## 识别结果
 
@@ -343,10 +349,44 @@ mod tests {
             ..Default::default()
         };
         let got = markdown(&ExportNote {
-            summary: Some((&summary, "")),
+            summary: Some((&summary, "", SummaryTemplate::Meeting)),
             ..bare("x")
         });
         assert!(got.ends_with("\n## AI 总结\n\n只有正文。\n"), "{got}");
+    }
+
+    #[test]
+    fn markdown_uses_the_template_labels() {
+        let summary = Summary {
+            summary: "候选人背景。".into(),
+            key_points: vec!["做过三年支付".into()],
+            conclusions: vec!["基础扎实".into()],
+            attention: vec!["追问离职原因".into()],
+            action_items: vec![ActionItem {
+                task: "约二面".into(),
+                mine: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let got = markdown(&ExportNote {
+            summary: Some((&summary, "deepseek-flash", SummaryTemplate::Interview)),
+            ..bare("面试")
+        });
+        let titles: Vec<&str> = got.lines().filter(|l| l.starts_with("### ")).collect();
+        assert_eq!(
+            titles,
+            [
+                "### 需要追问",
+                "### 评估与判断",
+                "### 后续跟进",
+                "### 关键发现"
+            ]
+        );
+        assert!(
+            got.ends_with("*由 deepseek-flash 按「访谈」模板生成*\n"),
+            "{got}"
+        );
     }
 
     // Go TestFileName, adapted: the spec replaces illegal characters with

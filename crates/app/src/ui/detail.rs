@@ -1,26 +1,23 @@
 //! One recording: title, tags, player, processing stages, summary and
 //! transcript tabs.
 
-use std::cell::Cell;
 use std::sync::Arc;
 
 use an_pipeline::StageView;
 use an_store::Recording;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::tab::TabBar;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex,
-    v_flex,
-};
+use gpui_kit::component::{Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::state::{NoticeKind, model};
 use crate::ui::actions::{self, lib_write, notice};
+use crate::ui::icons::AppIcon;
+use crate::ui::ops;
 use crate::ui::player::player;
+use crate::ui::style;
 use crate::ui::util;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -45,6 +42,13 @@ pub struct DetailView {
     /// Transcript run the open edit belongs to.
     pub(crate) editing_run: String,
     pub(crate) speaker_input: Entity<InputState>,
+    /// Speaker whose sentences are highlighted and stepped through
+    /// (resolved id, as in `Sentence::speaker`).
+    pub(crate) focus_speaker: Option<String>,
+    /// While focusing a speaker, play only their sentences.
+    pub(crate) focus_only: bool,
+    /// Sentence (utterance index) to scroll into view on the next render.
+    pub(crate) scroll_to_sentence: Option<usize>,
     pub(crate) scroll: ScrollHandle,
     _subs: Vec<Subscription>,
 }
@@ -118,6 +122,7 @@ impl DetailView {
                     let v = (pos as f32 / dur as f32 * 1000.).clamp(0., 1000.);
                     this.seek.update(cx, |s, cx| s.set_value(v, window, cx));
                 }
+                this.follow_focus(cx);
                 cx.notify();
             }),
             cx.observe(&model(cx), |_, _, cx| cx.notify()),
@@ -137,6 +142,9 @@ impl DetailView {
             editing_speaker: None,
             editing_run: String::new(),
             speaker_input,
+            focus_speaker: None,
+            focus_only: false,
+            scroll_to_sentence: None,
             scroll: ScrollHandle::new(),
             _subs: subs,
         }
@@ -167,7 +175,7 @@ impl DetailView {
         self.save_title(window, cx);
     }
 
-    fn start_title_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn start_title_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(rec) = self.rec(cx) else { return };
         self.editing_title = true;
         self.title_input.update(cx, |s, cx| {
@@ -266,174 +274,76 @@ impl DetailView {
     // ----- stages -----
 
     pub(crate) fn run_transcription(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(rec) = self.rec(cx) else { return };
-        let has_results = rec.transcript.is_some() || rec.summary.is_some();
-        let id = self.id.clone();
-        let go = move |cx: &mut App| {
-            let Some(p) = model(cx).read(cx).pipeline.clone() else {
-                return;
-            };
-            if let Err(e) = p.run_transcription(&id) {
-                notice(cx, NoticeKind::Error, e);
-            }
-        };
-        if has_results {
-            window.open_alert_dialog(cx, move |a, _, _| {
-                let go = go.clone();
-                a.title("重跑语音识别？")
-                    .description(
-                        "会删除现有的转写校对（说话人名字、\"我\"的标记、逐句修改）和 AI 总结。",
-                    )
-                    .confirm()
-                    .ok_text("重跑")
-                    .cancel_text("取消")
-                    .on_ok(move |_, _, cx| {
-                        go(cx);
-                        true
-                    })
-            });
-        } else {
-            go(cx);
-        }
+        ops::run_transcription(&self.id, window, cx);
     }
 
     pub(crate) fn open_summary_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(rec) = self.rec(cx) else { return };
-        let ctx_input = cx.new(|cx| {
-            let mut s = TextareaState::new(window, cx).rows(5);
-            s = s.placeholder(
-                "例如：产品周会，讨论鲲穹项目的 Q4 预算。参与者：老张（产品）、小李（研发）",
-            );
-            s
-        });
-        ctx_input.update(cx, |s, cx| {
-            s.set_value(rec.meta.summary_context.clone(), window, cx)
-        });
-        let id = self.id.clone();
-        let submit = {
-            let ctx_input = ctx_input.clone();
-            let id = id.clone();
-            move |window: &mut Window, cx: &mut App| -> bool {
-                let text = ctx_input.read(cx).value().to_string();
-                let Some(p) = model(cx).read(cx).pipeline.clone() else {
-                    return true;
-                };
-                match p.run_summary(&id, &text) {
-                    Ok(()) => true,
-                    Err(e) => {
-                        window.push_notification(
-                            gpui_kit::component::notification::Notification::error(e),
-                            cx,
-                        );
-                        false
-                    }
-                }
-            }
-        };
-        let sub = {
-            let submit = submit.clone();
-            cx.subscribe_in(
-                &ctx_input,
-                window,
-                move |_, _, ev: &InputEvent, window, cx| {
-                    if let InputEvent::PressEnter {
-                        secondary: true, ..
-                    } = ev
-                        && submit(window, cx)
-                    {
-                        window.close_dialog(cx);
-                    }
-                },
-            )
-        };
-        self._subs.push(sub);
-        let first = Cell::new(true);
-        window.open_dialog(cx, move |dialog, window, cx| {
-            if first.replace(false) {
-                ctx_input.update(cx, |s, cx| s.focus(window, cx));
-            }
-            let len = ctx_input.read(cx).value().chars().count();
-            let submit = submit.clone();
-            dialog
-                .title("这个录音是什么内容？")
-                .width(px(520.))
-                .child(
-                    v_flex()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("可选。说明场合、参与者、项目和术语，帮助 AI 理解语境、纠正人名。不会被当作录音内容复述。"),
-                        )
-                        .child(Textarea::new(&ctx_input).h(px(130.)))
-                        .child(
-                            h_flex()
-                                .text_xs()
-                                .text_color(if len > 1000 { cx.theme().danger } else { cx.theme().muted_foreground })
-                                .child(format!("{len} / 1000"))
-                                .child(div().flex_1())
-                                .child("⌘↩ 开始总结"),
-                        ),
-                )
-                .footer(
-                    DialogFooter::new()
-                        .child(DialogClose::new().trigger(|b| b.label("取消")))
-                        .child(DialogAction::new().child(Button::new("go").primary().label("开始总结"))),
-                )
-                .on_ok(move |_, window, cx| submit(window, cx))
-        });
+        ops::open_summary_dialog(&self.id, window, cx);
     }
 
     pub(crate) fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(rec) = self.rec(cx) else { return };
-        let active = rec.job.transcription.state.is_active() || rec.job.summary.state.is_active();
-        let desc = if active {
-            "录音文件、转写、总结和校对都会被删除，所有 Mac 上都会消失。这条录音有正在进行的任务，删除后该任务会被放弃。"
-        } else {
-            "录音文件、转写、总结和校对都会被删除，所有 Mac 上都会消失。"
-        };
-        let id = self.id.clone();
-        let title = rec.meta.title.clone();
-        window.open_alert_dialog(cx, move |a, _, _| {
-            let id = id.clone();
-            a.title(format!("删除\"{title}\"？"))
-                .description(desc)
-                .confirm()
-                .ok_text("删除")
-                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
-                .cancel_text("取消")
-                .on_ok(move |_, _, cx| {
-                    player(cx).update(cx, |p, cx| p.forget(&id, cx));
-                    let id = id.clone();
-                    lib_write(cx, "删除", move |lib| lib.delete(&id));
-                    true
-                })
-        });
+        ops::confirm_delete(&self.id, window, cx);
     }
 
     // ----- rendering -----
 
+    fn render_toolbar(&mut self, rec: &Recording, cx: &mut Context<Self>) -> AnyElement {
+        let rec_arc = self.rec(cx);
+        let dir = rec.dir.clone();
+        h_flex()
+            .h(px(style::TOOLBAR_H))
+            .flex_none()
+            .px_3()
+            .gap_1()
+            .child(style::drag_area("detail-drag"))
+            .child(
+                Button::new("export")
+                    .ghost()
+                    .icon(Icon::new(AppIcon::Share))
+                    .tooltip("导出 Markdown")
+                    .on_click(move |_, _, cx| {
+                        if let Some(r) = rec_arc.clone() {
+                            actions::export_markdown(r, cx);
+                        }
+                    }),
+            )
+            .child(
+                Button::new("reveal")
+                    .ghost()
+                    .icon(IconName::FolderOpen)
+                    .tooltip("在 Finder 中显示")
+                    .on_click(move |_, _, cx| cx.reveal_path(&dir)),
+            )
+            .child(
+                Button::new("delete")
+                    .ghost()
+                    .icon(Icon::new(AppIcon::Trash))
+                    .tooltip("删除录音")
+                    .on_click(cx.listener(|this, _, window, cx| this.delete(window, cx))),
+            )
+            .into_any_element()
+    }
+
     fn render_header(&mut self, rec: &Recording, cx: &mut Context<Self>) -> AnyElement {
-        let th = cx.theme().clone();
+        let p = style::pal(cx);
         let title: AnyElement = if self.editing_title {
             div()
-                .flex_1()
-                .child(Input::new(&self.title_input))
+                .w_full()
+                .child(Input::new(&self.title_input).large())
                 .into_any_element()
         } else {
             div()
                 .id("title")
-                .flex_1()
-                .min_w_0()
-                .text_xl()
-                .font_weight(FontWeight::SEMIBOLD)
+                .w_full()
+                .text_2xl()
+                .font_weight(FontWeight::BOLD)
+                .line_height(rems(1.3))
+                .text_color(p.label)
                 .cursor_text()
                 .child(rec.meta.title.clone())
                 .on_click(cx.listener(|this, _, window, cx| this.start_title_edit(window, cx)))
                 .into_any_element()
         };
-        let rec_arc = self.rec(cx);
         let mut facts = vec![
             util::when(rec),
             util::clock(rec.meta.duration_ms),
@@ -444,49 +354,15 @@ impl DetailView {
         }
         v_flex()
             .gap_1()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_start()
-                    .child(title)
-                    .child(
-                        Button::new("export")
-                            .small()
-                            .ghost()
-                            .icon(IconName::FileText)
-                            .tooltip("导出 Markdown")
-                            .on_click(move |_, _, cx| {
-                                if let Some(r) = rec_arc.clone() {
-                                    actions::export_markdown(r, cx);
-                                }
-                            }),
-                    )
-                    .child({
-                        let dir = rec.dir.clone();
-                        Button::new("reveal")
-                            .small()
-                            .ghost()
-                            .icon(IconName::FolderOpen)
-                            .tooltip("在 Finder 中显示")
-                            .on_click(move |_, _, cx| cx.reveal_path(&dir))
-                    })
-                    .child(
-                        Button::new("delete")
-                            .small()
-                            .ghost()
-                            .icon(IconName::Delete)
-                            .tooltip("删除录音")
-                            .on_click(cx.listener(|this, _, window, cx| this.delete(window, cx))),
-                    ),
-            )
+            .child(title)
             .child(
                 div()
                     .text_sm()
-                    .text_color(th.muted_foreground)
+                    .text_color(p.label2)
                     .child(facts.join("  ·  ")),
             )
             .children(rec.corrupt.iter().map(|c| {
-                div().text_xs().text_color(th.danger).child(format!(
+                div().text_xs().text_color(p.red).child(format!(
                     "数据损坏：{}（{}）",
                     c.path.display(),
                     c.error
@@ -496,25 +372,29 @@ impl DetailView {
     }
 
     fn render_tags(&mut self, rec: &Recording, cx: &mut Context<Self>) -> AnyElement {
-        let th = cx.theme().clone();
-        let mut row = h_flex().flex_wrap().gap_1().items_center();
+        let p = style::pal(cx);
+        let mut row = h_flex().flex_wrap().gap(px(6.)).items_center();
         for t in &rec.meta.tags {
             let tag = t.clone();
             row = row.child(
                 h_flex()
                     .gap_1()
-                    .pl_2()
-                    .pr_1()
-                    .py(px(1.))
-                    .rounded(px(10.))
-                    .bg(th.secondary)
+                    .pl(px(9.))
+                    .pr(px(5.))
+                    .py(px(2.))
+                    .rounded_full()
+                    .bg(p.accent_soft)
                     .text_xs()
-                    .child(t.clone())
+                    .text_color(p.accent)
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(format!("#{t}"))
                     .child(
                         div()
                             .id(SharedString::from(format!("rm-{t}")))
                             .cursor_pointer()
-                            .text_color(th.muted_foreground)
+                            .rounded_full()
+                            .opacity(0.7)
+                            .hover(|s| s.opacity(1.))
                             .child(Icon::new(IconName::Close).xsmall())
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.remove_tag(tag.clone(), cx)),
@@ -523,9 +403,15 @@ impl DetailView {
             );
         }
         row = row.child(
-            div()
-                .w(px(180.))
-                .child(Input::new(&self.tag_input).xsmall()),
+            h_flex()
+                .w(px(150.))
+                .h(px(22.))
+                .pl(px(8.))
+                .rounded_full()
+                .border_1()
+                .border_color(p.separator)
+                .child(Icon::new(AppIcon::Tag).xsmall().text_color(p.label3))
+                .child(Input::new(&self.tag_input).xsmall().appearance(false)),
         );
         // Suggestions from existing tags.
         let q = self.tag_query.trim().to_lowercase();
@@ -544,25 +430,25 @@ impl DetailView {
             .take(8)
             .collect();
         v_flex()
-            .gap_1()
+            .gap(px(6.))
             .child(row)
             .when(!sugg.is_empty() && !q.is_empty(), |d| {
                 d.child(
                     h_flex()
                         .flex_wrap()
-                        .gap_1()
+                        .gap(px(6.))
                         .children(sugg.into_iter().map(|t| {
                             let tag = t.clone();
                             div()
                                 .id(SharedString::from(format!("sg-{t}")))
-                                .px_2()
-                                .rounded(px(10.))
-                                .border_1()
-                                .border_color(th.border)
+                                .px(px(9.))
+                                .py(px(2.))
+                                .rounded_full()
+                                .bg(p.fill)
                                 .text_xs()
-                                .text_color(th.muted_foreground)
+                                .text_color(p.label2)
                                 .cursor_pointer()
-                                .hover(|s| s.bg(th.list_hover))
+                                .hover(|s| s.bg(p.fill_strong).text_color(p.label))
                                 .child(format!("+ {t}"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.add_tag(&tag, window, cx)
@@ -573,66 +459,101 @@ impl DetailView {
             .into_any_element()
     }
 
+    /// Bottom player bar.
     fn render_player(&mut self, rec: &Recording, cx: &mut Context<Self>) -> AnyElement {
-        let th = cx.theme().clone();
-        let p = player(cx).read(cx);
-        let playing = p.is_playing(&self.id);
-        let loading = p.loading.as_deref() == Some(self.id.as_str());
-        let err = p
+        let p = style::pal(cx);
+        let pl = player(cx).read(cx);
+        let playing = pl.is_playing(&self.id);
+        let loading = pl.loading.as_deref() == Some(self.id.as_str());
+        let err = pl
             .error
             .as_ref()
             .filter(|(i, _)| *i == self.id)
             .map(|(_, e)| e.clone());
-        let pos = p.position_ms(&self.id).unwrap_or(0);
-        let dur = p
+        let pos = pl.position_ms(&self.id).unwrap_or(0);
+        let dur = pl
             .duration_ms(&self.id)
             .filter(|d| *d > 0)
             .unwrap_or(rec.meta.duration_ms);
         let id = self.id.clone();
         let audio = rec.audio.clone();
+        let icon: AnyElement = if loading {
+            gpui_kit::component::spinner::Spinner::new()
+                .small()
+                .color(gpui_kit::white())
+                .into_any_element()
+        } else {
+            Icon::new(if playing {
+                IconName::Pause
+            } else {
+                IconName::Play
+            })
+            .small()
+            .text_color(gpui_kit::white())
+            .into_any_element()
+        };
+        let play = div()
+            .id("play")
+            .flex_none()
+            .size(px(32.))
+            .rounded_full()
+            .bg(p.accent)
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.85))
+            .tooltip(move |window, cx| {
+                let t = if loading {
+                    "正在从 iCloud 下载…"
+                } else if playing {
+                    "暂停"
+                } else {
+                    "播放"
+                };
+                gpui_kit::component::tooltip::Tooltip::new(t).build(window, cx)
+            })
+            .child(icon)
+            .on_click(move |_, _, cx| {
+                let audio = audio.clone();
+                player(cx).update(cx, |p, cx| p.toggle(&id, audio, cx));
+            });
+        let time = |t: String| {
+            div()
+                .flex_none()
+                .min_w(px(44.))
+                .text_xs()
+                .text_color(p.label2)
+                .child(t)
+        };
+        let focus_bar = self.render_focus_bar(rec, cx);
+        let marks = self.render_focus_marks(rec, dur, cx);
         v_flex()
-            .gap_1()
+            .flex_none()
+            .border_t_1()
+            .border_color(p.separator)
+            .bg(p.content)
+            .children(err.map(|e| div().px_5().pt_2().text_xs().text_color(p.red).child(e)))
+            .children(focus_bar)
             .child(
                 h_flex()
-                    .gap_2()
+                    .h(px(60.))
+                    .px_5()
+                    .gap_3()
+                    .child(play)
+                    .child(time(util::clock(pos)))
                     .child(
-                        Button::new("play")
-                            .small()
-                            .icon(if playing {
-                                IconName::Pause
-                            } else {
-                                IconName::Play
-                            })
-                            .loading(loading)
-                            .tooltip(if loading {
-                                "正在从 iCloud 下载…"
-                            } else if playing {
-                                "暂停"
-                            } else {
-                                "播放"
-                            })
-                            .on_click(move |_, _, cx| {
-                                let audio = audio.clone();
-                                player(cx).update(cx, |p, cx| p.toggle(&id, audio, cx));
-                            }),
+                        v_flex()
+                            .flex_1()
+                            .gap(px(6.))
+                            .child(Slider::new(&self.seek).horizontal())
+                            .children(marks),
                     )
-                    .child(div().flex_1().child(Slider::new(&self.seek).horizontal()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(th.muted_foreground)
-                            .child(format!("{} / {}", util::clock(pos), util::clock(dur))),
-                    ),
+                    .child(time(util::clock(dur)).text_right())
+                    .when(loading, |d| {
+                        d.child(div().text_xs().text_color(p.label2).child("下载中…"))
+                    }),
             )
-            .when(loading, |d| {
-                d.child(
-                    div()
-                        .text_xs()
-                        .text_color(th.muted_foreground)
-                        .child("下载中…"),
-                )
-            })
-            .children(err.map(|e| div().text_xs().text_color(th.danger).child(e)))
             .into_any_element()
     }
 
@@ -645,7 +566,7 @@ impl DetailView {
         rec: &Recording,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let th = cx.theme().clone();
+        let p = style::pal(cx);
         let mut status = view.label();
         let waiting_sync = matches!(view, StageView::Done)
             && match kind {
@@ -686,66 +607,125 @@ impl DetailView {
             StageView::Failed(e) => Some(e.clone()),
             _ => None,
         };
+        let tone = util::tone_of(&view);
+        let running_here = matches!(
+            view,
+            StageView::Running { here: true, .. } | StageView::Queued { here: true, .. }
+        );
+        let badge: AnyElement = if running_here {
+            gpui_kit::component::spinner::Spinner::new()
+                .xsmall()
+                .color(p.accent)
+                .into_any_element()
+        } else {
+            match tone {
+                util::Tone::Ok => Icon::new(IconName::CircleCheck)
+                    .xsmall()
+                    .text_color(p.green)
+                    .into_any_element(),
+                util::Tone::Bad => Icon::new(IconName::CircleAlert)
+                    .xsmall()
+                    .text_color(p.red)
+                    .into_any_element(),
+                util::Tone::Warn | util::Tone::Active => Icon::new(IconName::TriangleAlert)
+                    .xsmall()
+                    .text_color(if tone == util::Tone::Warn {
+                        p.orange
+                    } else {
+                        p.accent
+                    })
+                    .into_any_element(),
+                util::Tone::Muted => div()
+                    .size(px(10.))
+                    .m(px(1.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(p.label3)
+                    .into_any_element(),
+            }
+        };
         let btn_id = SharedString::from(format!("stage-{name}"));
+        let primary = matches!(view, StageView::Idle | StageView::Failed(_));
         let btn = Button::new(btn_id)
-            .xsmall()
+            .small()
             .label(label)
             .disabled(!enabled || !show_btn)
-            .when(
-                matches!(view, StageView::Idle | StageView::Failed(_)),
-                |b| b.primary(),
-            )
+            .when(primary, |b| b.primary())
             .on_click(cx.listener(move |this, _, window, cx| match kind {
                 an_pipeline::StageKind::Transcription => this.run_transcription(window, cx),
                 an_pipeline::StageKind::Summary => this.open_summary_dialog(window, cx),
             }));
-        v_flex()
-            .gap(px(2.))
+        let icon = match kind {
+            an_pipeline::StageKind::Transcription => AppIcon::Waveform,
+            an_pipeline::StageKind::Summary => AppIcon::Sparkles,
+        };
+        let note: Option<(String, Hsla)> = err
+            .map(|e| (e, p.red))
+            .or_else(|| reason.map(|r| (r, p.label2)));
+        h_flex()
+            .min_h(px(48.))
+            .px_3()
+            .py_2()
+            .gap_3()
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(util::dot(util::tone_of(&view), cx))
-                    .child(div().text_sm().w(px(64.)).child(name))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(th.muted_foreground)
-                            .flex_1()
-                            .child(status),
-                    )
-                    .when(
-                        matches!(
-                            view,
-                            StageView::Running { here: true, .. }
-                                | StageView::Queued { here: true, .. }
-                        ),
-                        |d| d.child(gpui_kit::component::spinner::Spinner::new().xsmall()),
-                    )
-                    .child(btn),
-            )
-            .children(err.map(|e| div().pl(px(80.)).text_xs().text_color(th.danger).child(e)))
-            .children(reason.map(|r| {
                 div()
-                    .pl(px(80.))
-                    .text_xs()
-                    .text_color(th.muted_foreground)
-                    .child(r)
-            }))
+                    .flex_none()
+                    .size(px(28.))
+                    .rounded(px(7.))
+                    .bg(p.fill)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::new(icon).small().text_color(p.label2)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(1.))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.label)
+                                    .child(name),
+                            )
+                            .child(badge)
+                            .child(div().text_sm().text_color(p.label2).child(status)),
+                    )
+                    .children(note.map(|(t, c)| div().text_xs().text_color(c).child(t))),
+            )
+            .child(btn)
             .into_any_element()
     }
 }
 
 impl Render for DetailView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let th = cx.theme().clone();
+        let p = style::pal(cx);
         let Some(rec) = self.rec(cx) else {
-            return div()
+            return v_flex()
                 .size_full()
-                .p_6()
-                .text_color(th.muted_foreground)
-                .child("这条录音已被删除")
+                .child(
+                    h_flex()
+                        .h(px(style::TOOLBAR_H))
+                        .child(style::drag_area("gone-drag")),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(p.label2)
+                        .child("这条录音已被删除"),
+                )
                 .into_any_element();
         };
+        self.check_focus(&rec);
         if !self.tab_chosen {
             self.tab = if rec.summary.is_none() && rec.transcript.is_some() {
                 DetailTab::Transcript
@@ -769,6 +749,7 @@ impl Render for DetailView {
                 Err("资料库未就绪".into()),
             ),
         };
+        let toolbar = self.render_toolbar(&rec, cx);
         let header = self.render_header(&rec, cx);
         let tags = self.render_tags(&rec, cx);
         let player_bar = self.render_player(&rec, cx);
@@ -792,44 +773,46 @@ impl Render for DetailView {
             DetailTab::Summary => 0,
             DetailTab::Transcript => 1,
         };
+        let copy: Option<(String, &'static str)> = match self.tab {
+            DetailTab::Summary => actions::summary_text(&rec).map(|t| (t, "总结")),
+            DetailTab::Transcript => {
+                Self::transcript_view(&rec).map(|v| (v.full_text(), "转写全文"))
+            }
+        };
         let content: AnyElement = match self.tab {
             DetailTab::Summary => self.render_summary(&rec, cx).into_any_element(),
             DetailTab::Transcript => self.render_transcript(&rec, cx).into_any_element(),
         };
+        let view = cx.entity().downgrade();
+        let tabs = h_flex()
+            .mt_2()
+            .gap_2()
+            .child(style::segmented(
+                "detail-tabs",
+                &["总结", "转写"],
+                tab_ix,
+                &p,
+                move |ix, _, cx| {
+                    let tab = if ix == 0 {
+                        DetailTab::Summary
+                    } else {
+                        DetailTab::Transcript
+                    };
+                    view.update(cx, |this, cx| this.set_tab(tab, cx)).ok();
+                },
+            ))
+            .child(div().flex_1())
+            .children(copy.map(|(text, what)| {
+                Button::new("copy-all")
+                    .small()
+                    .ghost()
+                    .icon(IconName::Copy)
+                    .label("复制全文")
+                    .on_click(move |_, _, cx| actions::copy_text(cx, text.clone(), what))
+            }));
         v_flex()
             .size_full()
-            .child(
-                v_flex()
-                    .gap_3()
-                    .px_6()
-                    .pt_5()
-                    .pb_3()
-                    .border_b_1()
-                    .border_color(th.border)
-                    .child(header)
-                    .child(tags)
-                    .child(player_bar)
-                    .child(v_flex().gap_1().child(asr).child(sum)),
-            )
-            .child(
-                h_flex().px_6().pt_2().child(
-                    TabBar::new("detail-tabs")
-                        .underline()
-                        .small()
-                        .selected_index(tab_ix)
-                        .children(["总结", "转写"])
-                        .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                            this.set_tab(
-                                if *ix == 0 {
-                                    DetailTab::Summary
-                                } else {
-                                    DetailTab::Transcript
-                                },
-                                cx,
-                            )
-                        })),
-                ),
-            )
+            .child(toolbar)
             .child(
                 div()
                     .id("detail-body")
@@ -837,10 +820,23 @@ impl Render for DetailView {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .px_6()
-                    .py_4()
-                    .child(content),
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .max_w(px(820.))
+                            .mx_auto()
+                            .px_10()
+                            .pt_1()
+                            .pb_10()
+                            .gap_4()
+                            .child(header)
+                            .child(tags)
+                            .child(style::card(&p, vec![asr, sum]))
+                            .child(tabs)
+                            .child(content),
+                    ),
             )
+            .child(player_bar)
             .into_any_element()
     }
 }

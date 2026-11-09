@@ -7,6 +7,7 @@ edition.workspace = true
 an-core = { path = "../core" }
 an-store = { path = "../store" }
 an-services = { path = "../services" }
+async-channel = { workspace = true }
 chrono = { workspace = true }
 rand = { workspace = true }
 log = { workspace = true }

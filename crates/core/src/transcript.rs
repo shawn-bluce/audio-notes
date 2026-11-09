@@ -24,7 +24,8 @@ pub struct Sentence {
     pub index: usize,
     pub start_ms: i64,
     pub end_ms: i64,
-    /// ASR speaker id; "" when the ASR gave none.
+    /// Speaker id after merges (the ASR id unless the user merged it into
+    /// another speaker); "" when the ASR gave none.
     pub speaker: String,
     /// Effective text, trimmed and never empty.
     pub text: String,
@@ -47,35 +48,56 @@ pub struct TranscriptView {
 }
 
 impl TranscriptView {
-    /// Applies `overrides` to `utterances` and numbers the speakers.
-    /// Overrides for indexes past the end are ignored.
+    /// Applies `overrides` to `utterances`, merges speakers per
+    /// [`Speakers::merges`] and numbers them. Overrides for indexes past the
+    /// end are ignored.
+    ///
+    /// Numbers follow the ASR ids' first appearance and do not shift when
+    /// speakers are merged: a merged group keeps the number of the speaker it
+    /// was merged into (or its lowest member's, if that speaker has no
+    /// visible sentence).
     pub fn new(utterances: &[Utterance], speakers: &Speakers, overrides: &Overrides) -> Self {
         let mut view = TranscriptView {
             speakers: speakers.clone(),
             ..Default::default()
         };
-        let mut prev: Option<&str> = None;
+        let mut raw_numbers: HashMap<&str, usize> = HashMap::new();
+        let mut prev: Option<String> = None;
         for (index, u) in utterances.iter().enumerate() {
             let override_text = overrides.get(&index);
             let text = override_text.unwrap_or(&u.text).trim();
             if text.is_empty() {
                 continue;
             }
-            if !u.speaker.is_empty() && !view.numbers.contains_key(&u.speaker) {
-                view.speaker_ids.push(u.speaker.clone());
-                view.numbers
-                    .insert(u.speaker.clone(), view.speaker_ids.len());
+            if !u.speaker.is_empty() && !raw_numbers.contains_key(u.speaker.as_str()) {
+                raw_numbers.insert(&u.speaker, raw_numbers.len() + 1);
             }
+            let speaker = speakers.resolve(&u.speaker).to_owned();
+            if !speaker.is_empty() && !view.speaker_ids.contains(&speaker) {
+                view.speaker_ids.push(speaker.clone());
+            }
+            let turn_start = prev.as_deref() != Some(speaker.as_str());
+            prev = Some(speaker.clone());
             view.sentences.push(Sentence {
                 index,
                 start_ms: u.start_ms,
                 end_ms: u.end_ms,
-                speaker: u.speaker.clone(),
+                speaker,
                 text: text.to_owned(),
                 edited: override_text.is_some(),
-                turn_start: prev != Some(u.speaker.as_str()),
+                turn_start,
             });
-            prev = Some(u.speaker.as_str());
+        }
+        for root in &view.speaker_ids {
+            let n = raw_numbers.get(root.as_str()).copied().unwrap_or_else(|| {
+                raw_numbers
+                    .iter()
+                    .filter(|(id, _)| speakers.resolve(id) == root)
+                    .map(|(_, n)| *n)
+                    .min()
+                    .unwrap_or(1)
+            });
+            view.numbers.insert(root.clone(), n);
         }
         view
     }
@@ -143,6 +165,62 @@ impl TranscriptView {
             .position(|s| ms >= s.start_ms && ms < s.end_ms)
     }
 
+    /// Positions (in [`Self::sentences`]) of the sentences `speaker` says.
+    pub fn positions_of(&self, speaker: &str) -> Vec<usize> {
+        self.sentences
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !speaker.is_empty() && s.speaker == speaker)
+            .map(|(pos, _)| pos)
+            .collect()
+    }
+
+    /// `speaker`'s next sentence after the playhead at `ms` (one starting
+    /// later than `ms`), or their first one when nothing is playing (`None`).
+    pub fn next_of(&self, speaker: &str, ms: Option<i64>) -> Option<usize> {
+        self.positions_of(speaker)
+            .into_iter()
+            .find(|&pos| ms.is_none_or(|ms| self.sentences[pos].start_ms > ms))
+    }
+
+    /// `speaker`'s previous sentence from the playhead at `ms`. Like a music
+    /// player's "previous": more than [`Self::REPLAY_MS`] into a sentence
+    /// replays it, otherwise goes to the one before.
+    pub fn prev_of(&self, speaker: &str, ms: i64) -> Option<usize> {
+        self.positions_of(speaker)
+            .into_iter()
+            .rev()
+            .find(|&pos| self.sentences[pos].start_ms < ms - Self::REPLAY_MS)
+    }
+
+    /// How far "previous" must be into a sentence to replay it.
+    pub const REPLAY_MS: i64 = 1500;
+
+    /// `(k, n)`: `speaker` has `n` sentences and the playhead at `ms` has
+    /// reached `k` of them (started at or before `ms`); `k` is 0 when nothing
+    /// is playing.
+    pub fn progress_of(&self, speaker: &str, ms: Option<i64>) -> (usize, usize) {
+        let positions = self.positions_of(speaker);
+        let k = ms.map_or(0, |ms| {
+            positions
+                .iter()
+                .filter(|&&pos| self.sentences[pos].start_ms <= ms)
+                .count()
+        });
+        (k, positions.len())
+    }
+
+    /// Whether the playhead at `ms` is inside one of `speaker`'s sentences,
+    /// or less than `lead_ms` before one starts.
+    pub fn in_turn_of(&self, speaker: &str, ms: i64, lead_ms: i64) -> bool {
+        self.sentences.iter().any(|s| {
+            !speaker.is_empty()
+                && s.speaker == speaker
+                && ms >= s.start_ms - lead_ms
+                && ms < s.end_ms
+        })
+    }
+
     /// The whole transcript as `[m:ss] 标签: 文字` lines (no label for a
     /// sentence without a speaker). Used for "copy full text" and as the
     /// transcript part of the summary input.
@@ -195,6 +273,7 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
             me: me.map(str::to_owned),
+            ..Default::default()
         }
     }
 
@@ -336,6 +415,67 @@ mod tests {
         assert!(v.full_text().starts_with("[0:00] 张总（我）: 大家好。"));
         assert!(v.has_me());
         assert!(!view(&utts, &sp(&[], Some("9"))).has_me());
+    }
+
+    #[test]
+    fn merged_speakers_count_as_one_and_keep_their_numbers() {
+        // ASR ids 7, 3, 5, 3: merging 5 into 7 keeps "3" as 说话人 2.
+        let utts = [
+            u(0, 1000, "7", "a"),
+            u(1000, 2000, "3", "b"),
+            u(2000, 3000, "5", "c"),
+            u(3000, 4000, "7", "d"),
+            u(4000, 5000, "3", "e"),
+        ];
+        let mut sp = sp(&[("7", "小明")], None);
+        sp.merge("5", "7");
+        let v = view(&utts, &sp);
+        assert_eq!(v.speaker_ids(), ["7", "3"]);
+        assert_eq!(v.number("3"), Some(2));
+        assert_eq!(v.number("5"), None);
+        assert_eq!(v.sentences()[2].speaker, "7");
+        // 5 then 7 form one turn now.
+        assert!(!v.sentences()[3].turn_start);
+        assert_eq!(
+            v.full_text(),
+            "[0:00] 小明: a\n[0:01] 说话人 2: b\n[0:02] 小明: c\n[0:03] 小明: d\n[0:04] 说话人 2: e"
+        );
+        // Merged into a speaker with no visible sentence: the group takes
+        // its lowest member's number.
+        let mut sp2 = Speakers::default();
+        sp2.merge("3", "9");
+        let v = view(&utts, &sp2);
+        assert_eq!(v.speaker_ids(), ["7", "9", "5"]);
+        assert_eq!(v.number("9"), Some(2));
+        assert_eq!(v.number("5"), Some(3));
+        assert_eq!(v.label("9").unwrap(), "说话人 2");
+    }
+
+    #[test]
+    fn navigate_one_speakers_sentences() {
+        // utts(): "3" at 980..6780 and 15340..21260, "1" at 8100..14020.
+        let v = view(&utts(), &Speakers::default());
+        assert_eq!(v.positions_of("3"), [0, 2]);
+        assert!(v.positions_of("").is_empty());
+        assert_eq!(v.next_of("3", None), Some(0));
+        assert_eq!(
+            v.next_of("3", Some(980)),
+            Some(2),
+            "next skips the one playing"
+        );
+        assert_eq!(v.next_of("3", Some(15340)), None);
+        assert_eq!(v.next_of("1", Some(0)), Some(1));
+        assert_eq!(v.prev_of("3", 16000), Some(0), "just started: go back");
+        assert_eq!(v.prev_of("3", 18000), Some(2), "well into it: replay");
+        assert_eq!(v.prev_of("3", 1000), None);
+        assert_eq!(v.progress_of("3", None), (0, 2));
+        assert_eq!(v.progress_of("3", Some(0)), (0, 2));
+        assert_eq!(v.progress_of("3", Some(9000)), (1, 2));
+        assert_eq!(v.progress_of("3", Some(15340)), (2, 2));
+        assert!(v.in_turn_of("3", 1000, 0));
+        assert!(!v.in_turn_of("3", 9000, 0));
+        assert!(v.in_turn_of("3", 15000, 500), "about to start");
+        assert!(!v.in_turn_of("3", 6780, 0), "end is exclusive");
     }
 
     #[test]

@@ -12,6 +12,7 @@ use core_foundation::url::CFURL;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+#[cfg_attr(feature = "snapshot", allow(dead_code))]
 struct CGRect {
     x: f64,
     y: f64,
@@ -19,6 +20,7 @@ struct CGRect {
     h: f64,
 }
 
+#[cfg_attr(feature = "snapshot", allow(dead_code))]
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGWindowListCreateImage(
@@ -29,6 +31,7 @@ unsafe extern "C" {
     ) -> *mut c_void;
     fn CGImageRelease(img: *mut c_void);
 }
+#[cfg_attr(feature = "snapshot", allow(dead_code))]
 #[link(name = "ImageIO", kind = "framework")]
 unsafe extern "C" {
     fn CGImageDestinationCreateWithURL(
@@ -40,12 +43,14 @@ unsafe extern "C" {
     fn CGImageDestinationAddImage(dest: *mut c_void, img: *mut c_void, props: *const c_void);
     fn CGImageDestinationFinalize(dest: *mut c_void) -> bool;
 }
+#[cfg_attr(feature = "snapshot", allow(dead_code))]
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     fn CFRelease(cf: *const c_void);
 }
 
 /// Window number of the app's largest visible window.
+#[cfg_attr(feature = "snapshot", allow(dead_code))]
 fn main_window_number() -> Option<u32> {
     let mtm = objc2::MainThreadMarker::new()?;
     let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
@@ -63,7 +68,9 @@ fn main_window_number() -> Option<u32> {
     best.map(|(_, n)| n as u32)
 }
 
-/// Saves a PNG of the main window to `path`.
+/// Saves a PNG of the main window to `path` (window-server capture; needs the
+/// window to be on screen and the display awake).
+#[cfg_attr(feature = "snapshot", allow(dead_code))]
 pub fn snapshot(path: &Path) -> bool {
     let Some(id) = main_window_number() else {
         return false;
@@ -102,4 +109,31 @@ pub fn snapshot(path: &Path) -> bool {
         CGImageRelease(img);
         ok
     }
+}
+
+/// Saves a PNG of `window`. With the `snapshot` feature the frame is drawn and
+/// rasterised offscreen, so it works while the display sleeps or the window is
+/// covered; without it, falls back to a window-server capture.
+#[cfg(feature = "snapshot")]
+pub fn snapshot_window(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, path: &Path) -> bool {
+    window.draw(cx).clear(cx);
+    match window.render_to_image() {
+        Ok(img) => img
+            .save(path)
+            .map_err(|e| eprintln!("snapshot save: {e}"))
+            .is_ok(),
+        Err(e) => {
+            eprintln!("snapshot render: {e}");
+            false
+        }
+    }
+}
+
+#[cfg(not(feature = "snapshot"))]
+pub fn snapshot_window(
+    _window: &mut gpui_kit::Window,
+    _cx: &mut gpui_kit::App,
+    path: &Path,
+) -> bool {
+    snapshot(path)
 }

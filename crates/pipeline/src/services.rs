@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use an_core::SummaryTemplate;
 use an_services::asr::{self, AsrError, QueryOutcome};
 use an_services::llm::{self, LlmError, SummaryOutcome};
 use chrono::{DateTime, Utc};
@@ -26,13 +27,15 @@ pub trait AsrService: Send + Sync {
 
 /// AI summaries (DeepSeek). Blocks; only called from worker threads.
 pub trait LlmService: Send + Sync {
-    /// Summarizes `input` (built by `an_core::summary_input`). `model` and
-    /// `effort` come from the library settings at call time.
+    /// Summarizes `input` (built by `an_core::summary_input`) as `template`
+    /// prescribes. `model`, `effort` and the template are resolved from the
+    /// recording and the library settings at call time.
     fn summarize(
         &self,
         key: &str,
         model: &str,
         effort: &str,
+        template: SummaryTemplate,
         input: &str,
     ) -> Result<SummaryOutcome, LlmError>;
 }
@@ -110,9 +113,10 @@ impl LlmService for DeepSeekLlm {
         key: &str,
         model: &str,
         effort: &str,
+        template: SummaryTemplate,
         input: &str,
     ) -> Result<SummaryOutcome, LlmError> {
-        llm::Client::new(self.base_url.as_str(), key, model, effort).summarize(input)
+        llm::Client::new(self.base_url.as_str(), key, model, effort).summarize(template, input)
     }
 }
 

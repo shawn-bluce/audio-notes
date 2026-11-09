@@ -20,6 +20,7 @@ use std::fmt;
 use std::io::Read;
 use std::time::Duration;
 
+use an_core::SummaryTemplate;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -220,10 +221,19 @@ impl Client {
     }
 
     /// Asks the model for a note on `input` (the recording facts and
-    /// "[m:ss] 说话人: text" lines built by `an_core`'s summary input).
-    pub fn summarize(&self, input: &str) -> Result<SummaryOutcome, LlmError> {
-        let (text, model, raw) =
-            self.respond(prompt::INSTRUCTIONS, input, SCHEMA_NAME, summary_schema())?;
+    /// "[m:ss] 说话人: text" lines built by `an_core`'s summary input),
+    /// written as `template` prescribes. Every template shares one schema.
+    pub fn summarize(
+        &self,
+        template: SummaryTemplate,
+        input: &str,
+    ) -> Result<SummaryOutcome, LlmError> {
+        let (text, model, raw) = self.respond(
+            prompt::instructions(template),
+            input,
+            SCHEMA_NAME,
+            summary_schema(),
+        )?;
         let bad = |e: serde_json::Error| LlmError::BadAnswer(format!("回答不是要求的 JSON（{e}）"));
         let mut answer: Value = serde_json::from_str(&text).map_err(bad)?;
         // A null list counts as a missing one.
@@ -424,7 +434,9 @@ mod tests {
                 ),
             )
         });
-        let out = client(&server).summarize("[0:00] 说话人 1: 你好").unwrap();
+        let out = client(&server)
+            .summarize(SummaryTemplate::Meeting, "[0:00] 说话人 1: 你好")
+            .unwrap();
 
         let req = server.last();
         assert_eq!(req.method, "POST");
@@ -481,7 +493,9 @@ mod tests {
                 ),
             )
         });
-        let out = client(&server).summarize("x").unwrap();
+        let out = client(&server)
+            .summarize(SummaryTemplate::Meeting, "x")
+            .unwrap();
         let s = out.summary;
         assert!(
             s.key_points.is_empty()
@@ -502,7 +516,7 @@ mod tests {
             Reply::new(200, v.to_string())
         });
         let c = Client::new(format!("{}/", server.url), KEY, "deepseek-v4-pro", "none");
-        let out = c.summarize("x").unwrap();
+        let out = c.summarize(SummaryTemplate::Meeting, "x").unwrap();
         let body = server.last().json();
         assert_eq!(
             server.last().path,
@@ -596,7 +610,9 @@ mod tests {
         ];
         for (name, status, body, retryable, contains) in cases {
             let server = FakeServer::start(move |_| Reply::new(status, body.clone()));
-            let err = client(&server).summarize("x").unwrap_err();
+            let err = client(&server)
+                .summarize(SummaryTemplate::Meeting, "x")
+                .unwrap_err();
             let shown = err.to_string();
             assert!(
                 shown.contains(contains),
@@ -615,7 +631,9 @@ mod tests {
         let server = FakeServer::start(|_| {
             Reply::new(401, r#"{"error":{"message":"Authentication Fails"}}"#)
         });
-        let err = client(&server).summarize("x").unwrap_err();
+        let err = client(&server)
+            .summarize(SummaryTemplate::Meeting, "x")
+            .unwrap_err();
         assert_eq!(
             err,
             LlmError::Api {
@@ -629,7 +647,7 @@ mod tests {
     #[test]
     fn network_error_is_retryable() {
         let err = Client::new(dead_url(), KEY, "", "")
-            .summarize("x")
+            .summarize(SummaryTemplate::Meeting, "x")
             .unwrap_err();
         assert!(
             matches!(err, LlmError::Network(_)) && err.is_retryable(),
@@ -665,6 +683,57 @@ mod tests {
             assert!(p.contains(needle), "{needle}");
         }
         assert_eq!(p.chars().count(), 1488);
+    }
+
+    #[test]
+    fn template_selects_the_instructions_and_keeps_the_schema() {
+        let server = FakeServer::start(|_| {
+            Reply::new(200, answer("completed", r#"{"title":"t","summary":"s"}"#))
+        });
+        let c = client(&server);
+        c.summarize(SummaryTemplate::Meeting, "x").unwrap();
+        let meeting = server.last().json();
+        assert_eq!(meeting["instructions"], prompt::INSTRUCTIONS);
+        c.summarize(SummaryTemplate::Interview, "x").unwrap();
+        let interview = server.last().json();
+        assert_eq!(interview["instructions"], prompt::INTERVIEW);
+        assert_eq!(interview["text"]["format"], meeting["text"]["format"]);
+        assert_eq!(interview["text"]["format"]["schema"], summary_schema());
+    }
+
+    #[test]
+    fn template_prompts_keep_the_shared_rules() {
+        let all: Vec<&str> = SummaryTemplate::ALL
+            .iter()
+            .map(|t| prompt::instructions(*t))
+            .collect();
+        assert_eq!(all[0], prompt::INSTRUCTIONS, "Meeting is the Go prompt");
+        for (i, p) in all.iter().enumerate() {
+            for needle in [
+                r#"你是"我"的私人助理。"#,
+                "<<< 和 >>>",
+                "用第二人称\"你\"称呼读者",
+                "不要用\"我\"指代读者",
+                "在括号里补上具体日期",
+                "用转写稿的语言输出",
+                r#"只写转写稿里有依据的内容；信息不明确时写"未明确"，不要猜测。"#,
+            ] {
+                assert!(p.contains(needle), "template {i}: {needle}");
+            }
+            for field in [
+                "title：",
+                "summary：",
+                "key_points：",
+                "conclusions：",
+                "action_items：",
+                "attention：",
+            ] {
+                assert!(p.contains(field), "template {i}: {field}");
+            }
+            for q in &all[i + 1..] {
+                assert_ne!(p, q);
+            }
+        }
     }
 
     #[test]

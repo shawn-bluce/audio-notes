@@ -11,16 +11,19 @@
 //! - [`search`]: keyword search with highlighted snippets.
 //! - [`export`]: Markdown export and its default file name.
 //! - [`summary_input`]: the text sent to the LLM for summarization.
+//! - [`template`]: AI summary scenario templates (ids, names, section labels).
 
 pub mod export;
 pub mod model;
 pub mod search;
 pub mod summary_input;
 pub mod tags;
+pub mod template;
 pub mod textfmt;
 pub mod transcript;
 pub mod validate;
 
 pub use model::*;
+pub use template::{SectionLabels, SummaryTemplate};
 pub use transcript::{Sentence, TranscriptView};
 pub use validate::ValidationError;

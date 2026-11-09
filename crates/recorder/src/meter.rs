@@ -31,6 +31,8 @@ pub struct Levels {
     /// Milliseconds since `epoch` of the last publish (0 = never).
     updated_ms: AtomicU64,
     epoch: Instant,
+    /// Frames so far in which each channel was not exactly zero.
+    signal: [AtomicU64; CHANNELS],
 }
 
 impl Default for Levels {
@@ -40,6 +42,7 @@ impl Default for Levels {
             db: [const { AtomicU32::new(SILENCE_DB.to_bits()) }; CHANNELS],
             updated_ms: AtomicU64::new(0),
             epoch: Instant::now(),
+            signal: [const { AtomicU64::new(0) }; CHANNELS],
         }
     }
 }
@@ -48,9 +51,11 @@ impl Levels {
     /// Accumulate interleaved (mic, system) frames; publishes every 50 ms of audio.
     pub(crate) fn record(&self, frames: &[f32]) {
         let mut acc = self.acc.lock().unwrap_or_else(|e| e.into_inner());
+        let mut signal = [0u64; CHANNELS];
         for frame in frames.as_chunks::<CHANNELS>().0 {
-            for (a, &x) in acc.0.iter_mut().zip(frame) {
+            for ((a, n), &x) in acc.0.iter_mut().zip(signal.iter_mut()).zip(frame) {
                 *a += (x as f64) * (x as f64);
+                *n += (x != 0.0) as u64;
             }
             acc.1 += 1;
             if acc.1 >= WINDOW_FRAMES {
@@ -62,6 +67,11 @@ impl Levels {
                 let ms = self.epoch.elapsed().as_millis().max(1) as u64;
                 self.updated_ms.store(ms, Ordering::Relaxed);
                 *acc = ([0.0; CHANNELS], 0);
+            }
+        }
+        for (total, n) in self.signal.iter().zip(signal) {
+            if n > 0 {
+                total.fetch_add(n, Ordering::Relaxed);
             }
         }
     }
@@ -94,6 +104,19 @@ impl Levels {
     pub fn system(&self) -> f32 {
         meter_fraction(self.system_db())
     }
+
+    /// Captured microphone frames so far that were not exactly zero.
+    pub fn mic_signal_frames(&self) -> u64 {
+        self.signal[0].load(Ordering::Relaxed)
+    }
+
+    /// Captured system-audio frames so far that were not exactly zero. The
+    /// system tap delivers exact zeros both when nothing plays and when the
+    /// "System Audio Recording" permission is missing; a sound played on
+    /// purpose tells the two apart (it raises this count only with permission).
+    pub fn system_signal_frames(&self) -> u64 {
+        self.signal[1].load(Ordering::Relaxed)
+    }
 }
 
 /// Map dBFS to `0.0..=1.0` on a `METER_FLOOR_DB..0` scale.
@@ -124,5 +147,14 @@ mod tests {
         l.record(&vec![0.0; WINDOW_FRAMES as usize * CHANNELS]);
         assert_eq!(l.mic_db(), SILENCE_DB);
         assert_eq!(l.mic(), 0.0);
+    }
+
+    #[test]
+    fn counts_non_zero_frames_per_channel() {
+        let l = Levels::default();
+        l.record(&[0.0, 0.0, 0.1, 0.0, 0.0, 0.0]);
+        assert_eq!((l.mic_signal_frames(), l.system_signal_frames()), (1, 0));
+        l.record(&[0.0, -0.001, 0.2, 0.3]);
+        assert_eq!((l.mic_signal_frames(), l.system_signal_frames()), (2, 2));
     }
 }

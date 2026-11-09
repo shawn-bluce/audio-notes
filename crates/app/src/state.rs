@@ -53,6 +53,24 @@ pub struct SilentWarning {
     pub system: bool,
 }
 
+/// Outcome of the start-chime check of the system-audio channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemProbe {
+    /// Not decided yet (or no recording).
+    Pending,
+    /// The tap captured audio: the permission works.
+    Heard,
+    /// The chime played but the tap stayed all-zero: permission missing.
+    NotHeard,
+    /// The chime could not be played; fall back to the 5 s silence check.
+    Unavailable,
+}
+
+/// Wait after capture starts before playing the chime.
+const PROBE_DELAY: Duration = Duration::from_millis(300);
+/// How long after the chime finished its audio may take to reach the tap.
+const PROBE_GRACE: Duration = Duration::from_millis(1500);
+
 /// Events for views.
 pub enum ModelEvent {
     /// Ask the UI to open the main window (e.g. to show a warning).
@@ -69,6 +87,7 @@ pub struct AppModel {
     pub recordings: Vec<Arc<Recording>>,
     pub rec: RecState,
     pub silent: Option<SilentWarning>,
+    pub system_probe: SystemProbe,
     pub notices: Vec<Notice>,
     /// Bumped whenever recordings change.
     pub generation: u64,
@@ -100,6 +119,7 @@ impl AppModel {
             recordings: Vec::new(),
             rec: RecState::Idle,
             silent: None,
+            system_probe: SystemProbe::Pending,
             notices: Vec::new(),
             generation: 0,
             pending_ingests: 0,
@@ -173,23 +193,30 @@ impl AppModel {
                         log::warn!("cannot watch library: {e}");
                     }
                     let pipeline = pipeline_glue::start(lib.clone(), keys);
-                    Ok::<_, String>((lib, device, pipeline))
+                    // Subscribe before anything can finish (resumed stages).
+                    let stage_events = pipeline.subscribe();
+                    Ok::<_, String>((lib, device, pipeline, stage_events))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| match opened {
-                Ok((lib, device, pipeline)) => {
+                Ok((lib, device, pipeline, stage_events)) => {
                     log::info!(
                         "library opened at {} ({} recordings)",
                         lib.paths().root.display(),
                         lib.list().len()
                     );
                     let events = lib.subscribe();
+                    let s = lib.settings();
                     this.recordings = lib.list();
                     this.generation += 1;
                     this.device = Some(device);
                     this.lib = LibState::Ready(lib);
                     this.pipeline = Some(pipeline);
                     this.listen_library(events, cx);
+                    this.listen_stages(stage_events, cx);
+                    if s.auto_transcribe || s.auto_summarize {
+                        cx.global::<crate::notify::Notifier>().ensure_authorized();
+                    }
                     this.recover_orphans(cx);
                     cx.notify();
                 }
@@ -199,6 +226,20 @@ impl AppModel {
                     cx.notify();
                 }
             });
+        });
+        self._tasks.push(task);
+    }
+
+    /// Stage runs that ended on this Mac become system notifications.
+    fn listen_stages(
+        &mut self,
+        rx: async_channel::Receiver<an_pipeline::StageEvent>,
+        cx: &mut Context<Self>,
+    ) {
+        let task = cx.spawn(async move |_, cx| {
+            while let Ok(ev) = rx.recv().await {
+                cx.update(|cx| crate::notify_stage_end(&ev, cx));
+            }
         });
         self._tasks.push(task);
     }
@@ -301,6 +342,7 @@ impl AppModel {
         self.rec = RecState::Starting;
         self.stop_after_start = false;
         self.silent = None;
+        self.system_probe = SystemProbe::Pending;
         // The menu bar shows the recording state right away (00:00).
         crate::set_menubar_live(Some(Box::new(LiveStatus::default)), cx);
         cx.notify();
@@ -313,7 +355,9 @@ impl AppModel {
             let _ = this.update(cx, |this, cx| match started {
                 Ok(handle) => {
                     let events = handle.events.clone();
+                    let levels = handle.levels.clone();
                     let shared = Arc::new(Mutex::new(Some(handle)));
+                    let session = shared.clone();
                     this.rec = RecState::Recording(shared.clone());
                     crate::set_menubar_live(
                         Some(Box::new(move || live_of(&shared).unwrap_or_default())),
@@ -321,6 +365,7 @@ impl AppModel {
                     );
                     this.listen_recorder(events, cx);
                     this.tick_while_recording(cx);
+                    this.probe_system_audio(levels, session, cx);
                     if this.stop_after_start {
                         this.stop_recording(cx);
                     }
@@ -335,6 +380,76 @@ impl AppModel {
             });
         });
         self._tasks.push(task);
+    }
+
+    /// Plays the start chime and checks that the system-audio tap hears it
+    /// (see `probe`). Skipped when the tap already delivered audio.
+    fn probe_system_audio(
+        &mut self,
+        levels: Arc<an_recorder::Levels>,
+        session: Arc<Mutex<Option<RecordingHandle>>>,
+        cx: &mut Context<Self>,
+    ) {
+        let local_dir = self.local_dir.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let still_recording = |this: &AppModel| {
+                matches!(&this.rec, RecState::Recording(h) if Arc::ptr_eq(h, &session))
+            };
+            cx.background_executor().timer(PROBE_DELAY).await;
+            let heard_already = levels.system_signal_frames() > 0;
+            let played = if heard_already {
+                Ok(())
+            } else {
+                cx.background_executor()
+                    .spawn(async move { crate::probe::play_chime(&local_dir) })
+                    .await
+            };
+            let mut heard = heard_already || levels.system_signal_frames() > 0;
+            if played.is_ok() && !heard {
+                let deadline = std::time::Instant::now() + PROBE_GRACE;
+                while !heard && std::time::Instant::now() < deadline {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                    heard = levels.system_signal_frames() > 0;
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                if !still_recording(this) {
+                    return;
+                }
+                this.system_probe = match (&played, heard) {
+                    (_, true) => SystemProbe::Heard,
+                    (Ok(()), false) => SystemProbe::NotHeard,
+                    (Err(e), false) => {
+                        log::warn!("start chime not played: {e}");
+                        SystemProbe::Unavailable
+                    }
+                };
+                log::info!("system audio probe: {:?}", this.system_probe);
+                if this.system_probe == SystemProbe::NotHeard {
+                    this.warn_silent(false, true, cx);
+                }
+            });
+        });
+        self._tasks.push(task);
+    }
+
+    /// Adds channels to the "pure silence, check permissions" warning.
+    fn warn_silent(&mut self, mic: bool, system: bool, cx: &mut Context<Self>) {
+        let old = self.silent.unwrap_or(SilentWarning {
+            mic: false,
+            system: false,
+        });
+        let new = SilentWarning {
+            mic: old.mic || mic,
+            system: old.system || system,
+        };
+        if (new.mic || new.system) && Some(new) != self.silent {
+            self.silent = Some(new);
+            cx.emit(ModelEvent::WantsWindow);
+            cx.notify();
+        }
     }
 
     /// Re-render twice a second while recording (elapsed time in the UI).
@@ -375,9 +490,12 @@ impl AppModel {
         log::info!("recorder event: {ev:?}");
         match ev {
             RecEvent::Silent { mic, system } => {
-                self.silent = Some(SilentWarning { mic, system });
-                cx.emit(ModelEvent::WantsWindow);
-                cx.notify();
+                // A microphone always has some noise, so all-zero means no
+                // permission. A silent system channel is normal (nothing
+                // playing); the start chime decides that one, unless it could
+                // not be played.
+                let system = system && self.system_probe == SystemProbe::Unavailable;
+                self.warn_silent(mic, system, cx);
             }
             RecEvent::PowerStop(reason) => {
                 self.notify_user(NoticeKind::Info, format!("录音已自动停止（{reason}）"), cx);

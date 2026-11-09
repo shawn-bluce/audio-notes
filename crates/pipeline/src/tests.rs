@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use an_core::{Summary, Utterance};
+use an_core::{Summary, SummaryTemplate, Utterance};
 use an_services::asr::{AsrError, QueryOutcome, Transcript};
 use an_services::llm::{LlmError, SummaryOutcome};
 use an_store::{
@@ -97,6 +97,8 @@ struct FakeLlm {
     results: Mutex<VecDeque<Result<SummaryOutcome, LlmError>>>,
     /// (model, effort, input) of every call.
     calls: Mutex<Vec<(String, String, String)>>,
+    /// The template of every call.
+    templates: Mutex<Vec<SummaryTemplate>>,
     hook: Mutex<Option<Hook>>,
 }
 
@@ -107,6 +109,9 @@ impl FakeLlm {
     fn count(&self) -> usize {
         self.calls.lock().unwrap().len()
     }
+    fn last_template(&self) -> Option<SummaryTemplate> {
+        self.templates.lock().unwrap().last().copied()
+    }
 }
 
 impl LlmService for FakeLlm {
@@ -115,9 +120,11 @@ impl LlmService for FakeLlm {
         key: &str,
         model: &str,
         effort: &str,
+        template: SummaryTemplate,
         input: &str,
     ) -> Result<SummaryOutcome, LlmError> {
         assert_eq!(key, "llm-key");
+        self.templates.lock().unwrap().push(template);
         let hook = self.hook.lock().unwrap().take();
         if let Some(h) = hook {
             h();
@@ -693,7 +700,9 @@ fn rerun_transcription_deletes_summary_keeps_context() {
     let (_d, mac) = one_mac();
     let id = mac.add_recording();
     mac.transcribe(&id, speech());
-    mac.p.run_summary(&id, "讨论鲲穹项目").unwrap();
+    mac.p
+        .run_summary(&id, "讨论鲲穹项目", SummaryTemplate::Meeting)
+        .unwrap();
     assert_eq!(mac.p.run_due(), 1);
     let rec = mac.rec(&id);
     assert_eq!(rec.job.summary.state, StageState::Done);
@@ -817,7 +826,12 @@ fn transcription_silence_is_empty_success() {
     assert!(!has_text(&rec));
     // auto_summarize on, but empty transcripts are not summarized.
     assert_eq!(rec.job.summary.state, StageState::Idle);
-    assert_eq!(mac.p.run_summary(&id, "").unwrap_err(), "没有可总结的文字");
+    assert_eq!(
+        mac.p
+            .run_summary(&id, "", SummaryTemplate::Meeting)
+            .unwrap_err(),
+        "没有可总结的文字"
+    );
 }
 
 #[test]
@@ -1019,15 +1033,22 @@ fn summary_success_retitles_and_uses_context_and_edits() {
     let too_long = "长".repeat(1001);
     assert!(
         mac.p
-            .run_summary(&id, &too_long)
+            .run_summary(&id, &too_long, SummaryTemplate::Meeting)
             .unwrap_err()
             .contains("1000")
     );
     assert_eq!(mac.job(&id).summary.state, StageState::Idle);
 
-    mac.p.run_summary(&id, "  讨论鲲穹项目\r\n第二行 ").unwrap();
+    mac.p
+        .run_summary(&id, "  讨论鲲穹项目\r\n第二行 ", SummaryTemplate::Meeting)
+        .unwrap();
     assert_eq!(mac.rec(&id).meta.summary_context, "讨论鲲穹项目\n第二行");
-    assert_eq!(mac.p.run_summary(&id, "").unwrap_err(), "AI 总结正在进行中");
+    assert_eq!(
+        mac.p
+            .run_summary(&id, "", SummaryTemplate::Meeting)
+            .unwrap_err(),
+        "AI 总结正在进行中"
+    );
     assert_eq!(
         mac.p.run_transcription(&id).unwrap_err(),
         "AI 总结正在进行中，完成后才能重跑语音识别"
@@ -1064,7 +1085,9 @@ fn summary_keeps_manual_title() {
         })
         .unwrap();
     mac.transcribe(&id, speech());
-    mac.p.run_summary(&id, "").unwrap();
+    mac.p
+        .run_summary(&id, "", SummaryTemplate::Meeting)
+        .unwrap();
     mac.p.run_due();
     let rec = mac.rec(&id);
     assert_eq!(rec.job.summary.state, StageState::Done);
@@ -1078,7 +1101,9 @@ fn summary_title_clamped_to_200() {
     let id = mac.add_recording();
     mac.transcribe(&id, speech());
     mac.llm.push(Ok(summary_outcome(&"题".repeat(250))));
-    mac.p.run_summary(&id, "").unwrap();
+    mac.p
+        .run_summary(&id, "", SummaryTemplate::Meeting)
+        .unwrap();
     mac.p.run_due();
     assert_eq!(mac.rec(&id).meta.title.chars().count(), 200);
 }
@@ -1093,7 +1118,9 @@ fn summary_retryable_then_success_and_permanent_failure() {
         message: "busy".into(),
     }));
     mac.llm.push(Err(LlmError::Network("reset".into())));
-    mac.p.run_summary(&id, "").unwrap();
+    mac.p
+        .run_summary(&id, "", SummaryTemplate::Meeting)
+        .unwrap();
     assert_eq!(mac.p.run_due(), 1);
     let s = mac.job(&id).summary;
     assert_eq!((s.state, s.attempts), (StageState::Running, 1));
@@ -1116,7 +1143,9 @@ fn summary_retryable_then_success_and_permanent_failure() {
         http_status: 402,
         message: "Insufficient Balance".into(),
     }));
-    mac.p.run_summary(&id, "").unwrap();
+    mac.p
+        .run_summary(&id, "", SummaryTemplate::Meeting)
+        .unwrap();
     assert_eq!(mac.p.run_due(), 1);
     let s = mac.job(&id).summary;
     assert_eq!(s.state, StageState::Failed);
@@ -1138,7 +1167,9 @@ fn summary_retries_run_out() {
             message: String::new(),
         }));
     }
-    mac.p.run_summary(&id, "").unwrap();
+    mac.p
+        .run_summary(&id, "", SummaryTemplate::Meeting)
+        .unwrap();
     for delay in [10, 60, 300] {
         assert_eq!(mac.p.run_due(), 1);
         mac.clock.advance(TimeDelta::seconds(delay));
@@ -1153,7 +1184,9 @@ fn summary_discarded_when_transcription_rerun_meanwhile() {
     let (_d, mac) = one_mac();
     let id = mac.add_recording();
     mac.transcribe(&id, speech());
-    mac.p.run_summary(&id, "").unwrap();
+    mac.p
+        .run_summary(&id, "", SummaryTemplate::Meeting)
+        .unwrap();
     // While the LLM call is in flight, the summary stage is reset (as a
     // transcription rerun on another Mac would): simulate by writing job.json.
     let lib = mac.lib.clone();
@@ -1354,7 +1387,7 @@ fn restart_reruns_summary() {
         let a = Mac::open(dir.path(), device("dev-a", "Mac A"), clock.clone());
         let id = a.add_recording();
         a.transcribe(&id, speech());
-        a.p.run_summary(&id, "").unwrap();
+        a.p.run_summary(&id, "", SummaryTemplate::Meeting).unwrap();
         id
     };
     let a = Mac::open(dir.path(), device("dev-a", "Mac A"), clock);
@@ -1500,7 +1533,7 @@ fn scheduler_thread_runs_stages_one_step_at_a_time() {
         mac.job(&id).transcription.state == StageState::Done
     });
 
-    p.run_summary(&id, "").unwrap();
+    p.run_summary(&id, "", SummaryTemplate::Meeting).unwrap();
     wait_for("summary done", || {
         mac.job(&id).summary.state == StageState::Done
     });
@@ -1508,4 +1541,328 @@ fn scheduler_thread_runs_stages_one_step_at_a_time() {
     p.shutdown();
     assert_eq!(asr.count("submit"), 1);
     assert_eq!(asr.count("query"), 1);
+}
+
+// ----- summary templates -----
+
+impl Mac {
+    fn set_default_template(&self, auto: bool, template: &str) {
+        self.lib
+            .set_settings(&Settings {
+                auto_transcribe: auto,
+                auto_summarize: auto,
+                default_template: template.into(),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+
+    fn set_recording_template(&self, id: &str, template: &str) {
+        self.lib
+            .transaction(id, |t| {
+                let mut meta = t.read_meta()?;
+                meta.summary_template = template.into();
+                t.write_meta(&meta)
+            })
+            .unwrap();
+    }
+
+    /// Automation from a new recording through to a finished summary.
+    fn auto_run(&self, id: &str) {
+        self.p.on_recording_added(id);
+        self.asr.push_query(Ok(speech()));
+        self.p.run_due();
+        self.clock.advance(TimeDelta::seconds(3));
+        self.p.run_due();
+        self.p.run_due();
+        assert_eq!(self.job(id).summary.state, StageState::Done);
+    }
+}
+
+#[test]
+fn template_saved_on_recording_used_and_kept_on_rerun() {
+    let (_d, mac) = one_mac();
+    let id = mac.add_recording();
+    mac.transcribe(&id, speech());
+    mac.p
+        .run_summary(&id, "面试后端", SummaryTemplate::Interview)
+        .unwrap();
+    assert_eq!(mac.rec(&id).meta.summary_template, "interview");
+    mac.p.run_due();
+    assert_eq!(mac.llm.last_template(), Some(SummaryTemplate::Interview));
+    assert_eq!(mac.rec(&id).summary.as_ref().unwrap().template, "interview");
+
+    // Changing only the template is saved too.
+    mac.p
+        .run_summary(&id, "面试后端", SummaryTemplate::Memo)
+        .unwrap();
+    assert_eq!(mac.rec(&id).meta.summary_template, "memo");
+    mac.p.run_due();
+    assert_eq!(mac.llm.last_template(), Some(SummaryTemplate::Memo));
+    assert_eq!(mac.rec(&id).summary.as_ref().unwrap().template, "memo");
+
+    // A transcription rerun keeps the choice (and the context).
+    mac.p.run_transcription(&id).unwrap();
+    let meta = &mac.rec(&id).meta;
+    assert_eq!(
+        (
+            meta.summary_template.as_str(),
+            meta.summary_context.as_str()
+        ),
+        ("memo", "面试后端")
+    );
+}
+
+#[test]
+fn template_resolution_for_automatic_summaries() {
+    // No choice on the recording: the library default.
+    let (_d, mac) = one_mac();
+    mac.set_default_template(true, "lecture");
+    let id = mac.add_recording();
+    mac.auto_run(&id);
+    assert_eq!(mac.llm.last_template(), Some(SummaryTemplate::Lecture));
+    assert_eq!(mac.rec(&id).summary.as_ref().unwrap().template, "lecture");
+
+    // The recording's own choice wins over the default.
+    let id = mac.add_recording();
+    mac.set_recording_template(&id, "memo");
+    mac.auto_run(&id);
+    assert_eq!(mac.llm.last_template(), Some(SummaryTemplate::Memo));
+
+    // An id this version does not know means Meeting.
+    let id = mac.add_recording();
+    mac.set_recording_template(&id, "podcast");
+    mac.auto_run(&id);
+    assert_eq!(mac.llm.last_template(), Some(SummaryTemplate::Meeting));
+    assert_eq!(mac.rec(&id).summary.as_ref().unwrap().template, "meeting");
+
+    // So does an unknown default (it is normalized when settings are read).
+    mac.set_default_template(true, "extreme");
+    let id = mac.add_recording();
+    mac.auto_run(&id);
+    assert_eq!(mac.llm.last_template(), Some(SummaryTemplate::Meeting));
+}
+
+// ----- stage events -----
+
+fn drain(rx: &async_channel::Receiver<StageEvent>) -> Vec<StageEvent> {
+    std::iter::from_fn(|| rx.try_recv().ok()).collect()
+}
+
+fn ev(id: &str, stage: StageKind, end: StageEnd) -> StageEvent {
+    StageEvent {
+        id: id.into(),
+        stage,
+        end,
+    }
+}
+
+#[test]
+fn events_for_finished_transcriptions() {
+    let (_d, mac) = one_mac();
+    let rx = mac.p.subscribe();
+    let id = mac.add_recording();
+    mac.p.run_transcription(&id).unwrap();
+    mac.p.run_due();
+    assert!(drain(&rx).is_empty(), "a submit is not an end");
+    mac.clock.advance(TimeDelta::seconds(3));
+    mac.p.run_due();
+    assert!(drain(&rx).is_empty(), "still pending");
+    mac.asr.push_query(Ok(speech()));
+    mac.clock.advance(TimeDelta::seconds(3));
+    mac.p.run_due();
+    let done = StageEnd::TranscriptionDone {
+        speech: true,
+        summary_started: false,
+    };
+    assert_eq!(drain(&rx), [ev(&id, StageKind::Transcription, done)]);
+
+    // Silence: done without speech.
+    let id = mac.add_recording();
+    mac.transcribe(&id, QueryOutcome::Silent { raw: json!({}) });
+    let silent = StageEnd::TranscriptionDone {
+        speech: false,
+        summary_started: false,
+    };
+    assert_eq!(drain(&rx), [ev(&id, StageKind::Transcription, silent)]);
+}
+
+#[test]
+fn events_for_failures_but_not_for_retries() {
+    let (_d, mac) = one_mac();
+    let rx = mac.p.subscribe();
+
+    // A retryable submit error is retried: no event until the final result.
+    let id = mac.add_recording();
+    mac.asr.push_submit(Err(net_err()));
+    mac.asr.push_submit(Err(auth_err()));
+    mac.p.run_transcription(&id).unwrap();
+    mac.p.run_due();
+    assert!(drain(&rx).is_empty());
+    mac.clock.advance(TimeDelta::seconds(10));
+    mac.p.run_due();
+    let error = mac.job(&id).transcription.error;
+    assert_eq!(
+        drain(&rx),
+        [ev(
+            &id,
+            StageKind::Transcription,
+            StageEnd::Failed { error }
+        )]
+    );
+
+    // Summary: two retryable errors, then success -> one SummaryDone.
+    let id = mac.add_recording();
+    mac.transcribe(&id, speech());
+    drain(&rx);
+    mac.llm.push(Err(LlmError::Api {
+        http_status: 503,
+        message: "busy".into(),
+    }));
+    mac.llm.push(Err(LlmError::Network("reset".into())));
+    mac.p
+        .run_summary(&id, "", SummaryTemplate::Meeting)
+        .unwrap();
+    mac.p.run_due();
+    mac.clock.advance(TimeDelta::seconds(10));
+    mac.p.run_due();
+    assert!(drain(&rx).is_empty(), "retries are silent");
+    mac.clock.advance(TimeDelta::minutes(1));
+    mac.p.run_due();
+    assert_eq!(
+        drain(&rx),
+        [ev(&id, StageKind::Summary, StageEnd::SummaryDone)]
+    );
+
+    // A permanent summary error ends the stage at once.
+    mac.llm.push(Err(LlmError::Api {
+        http_status: 402,
+        message: "Insufficient Balance".into(),
+    }));
+    mac.p
+        .run_summary(&id, "", SummaryTemplate::Meeting)
+        .unwrap();
+    mac.p.run_due();
+    let got = drain(&rx);
+    assert_eq!(got.len(), 1);
+    match &got[0].end {
+        StageEnd::Failed { error } => assert!(error.contains("Insufficient Balance"), "{error}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn events_with_automatic_summary() {
+    let (_d, mac) = one_mac();
+    mac.set_settings(true, true);
+    let rx = mac.p.subscribe();
+    let id = mac.add_recording();
+    mac.auto_run(&id);
+    let started = StageEnd::TranscriptionDone {
+        speech: true,
+        summary_started: true,
+    };
+    assert_eq!(
+        drain(&rx),
+        [
+            ev(&id, StageKind::Transcription, started),
+            ev(&id, StageKind::Summary, StageEnd::SummaryDone)
+        ]
+    );
+}
+
+#[test]
+fn no_events_for_discarded_results() {
+    // A summary for a transcript replaced while the call was in flight.
+    let (_d, mac) = one_mac();
+    let rx = mac.p.subscribe();
+    let id = mac.add_recording();
+    mac.transcribe(&id, speech());
+    drain(&rx);
+    mac.p
+        .run_summary(&id, "", SummaryTemplate::Meeting)
+        .unwrap();
+    let lib = mac.lib.clone();
+    let id2 = id.clone();
+    *mac.llm.hook.lock().unwrap() = Some(Box::new(move || {
+        lib.transaction(&id2, |t| {
+            let mut job = t.read_job()?;
+            job.summary = Stage::default();
+            job.transcription.run_id = "other-run".into();
+            t.write_job(&job)
+        })
+        .unwrap();
+    }));
+    mac.p.run_due();
+    assert!(drain(&rx).is_empty());
+
+    // A recording deleted while its query was in flight.
+    let id = mac.add_recording();
+    mac.p.run_transcription(&id).unwrap();
+    mac.p.run_due();
+    mac.clock.advance(TimeDelta::seconds(3));
+    let lib = mac.lib.clone();
+    let id2 = id.clone();
+    *mac.asr.hook.lock().unwrap() = Some(Box::new(move || lib.delete(&id2).unwrap()));
+    mac.asr.push_query(Ok(speech()));
+    mac.p.run_due();
+    assert!(drain(&rx).is_empty());
+}
+
+#[test]
+fn no_event_for_a_result_after_a_rerun_elsewhere() {
+    let (_d, a, b) = two_macs();
+    let rx = a.p.subscribe();
+    let id = a.add_recording();
+    a.p.run_transcription(&id).unwrap();
+    a.p.run_due();
+    b.lib.reload(&id);
+    b.clock.advance(TimeDelta::minutes(6));
+    let blib = b.lib.clone();
+    let id2 = id.clone();
+    let now = b.clock.now();
+    *a.asr.hook.lock().unwrap() = Some(Box::new(move || {
+        blib.transaction(&id2, |t| {
+            let mut job = t.read_job()?;
+            job.transcription = Stage {
+                state: StageState::Running,
+                run_id: "b-run".into(),
+                holder: Some(Holder {
+                    device_id: "dev-b".into(),
+                    device_name: "Mac B".into(),
+                }),
+                heartbeat_at: Some(now),
+                ..Default::default()
+            };
+            t.write_job(&job)
+        })
+        .unwrap()
+    }));
+    a.asr.push_query(Ok(speech()));
+    a.p.run_due();
+    assert!(drain(&rx).is_empty());
+}
+
+#[test]
+fn events_only_on_the_mac_that_ran_the_stage() {
+    let (_d, a, b) = two_macs();
+    let (rx_a, rx_b) = (a.p.subscribe(), b.p.subscribe());
+    let id = a.add_recording();
+    a.transcribe(&id, speech());
+    a.p.run_summary(&id, "", SummaryTemplate::Meeting).unwrap();
+    a.p.run_due();
+    assert_eq!(drain(&rx_a).len(), 2);
+
+    // B sees the finished stages through the library (as after an iCloud
+    // sync or a restart) but ran nothing itself.
+    b.lib.reload(&id);
+    assert_eq!(b.job(&id).summary.state, StageState::Done);
+    assert_eq!(b.p.run_due(), 0);
+    assert!(drain(&rx_b).is_empty());
+
+    // A pipeline started on a library whose stages already ended: no events.
+    let a2 = Pipeline::manual(a.lib.clone(), services(&a.asr, &a.llm, &a.keys, &a.clock));
+    let rx_a2 = a2.subscribe();
+    assert_eq!(a2.run_due(), 0);
+    assert!(drain(&rx_a2).is_empty());
 }

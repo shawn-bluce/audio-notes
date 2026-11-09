@@ -2,12 +2,13 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::state::{NoticeKind, model};
 use crate::ui::actions::notice;
+use crate::ui::style;
 
 pub struct HotwordsView {
     input: Entity<TextareaState>,
@@ -131,7 +132,7 @@ impl HotwordsView {
 
 impl Render for HotwordsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let th = cx.theme().clone();
+        let p = style::pal(cx);
         let text = self.text(cx);
         let check = an_core::validate::hotwords(&text);
         let count = match &check {
@@ -139,45 +140,58 @@ impl Render for HotwordsView {
             Err(_) => text.lines().filter(|l| !l.trim().is_empty()).count(),
         };
         let dirty = self.is_dirty(cx);
-        let status: AnyElement = match &check {
-            Err(e) => div()
-                .text_sm()
-                .text_color(th.danger)
-                .child(e.to_string())
-                .into_any_element(),
-            Ok(_) if dirty => div()
-                .text_sm()
-                .text_color(th.muted_foreground)
-                .child("有未保存的修改")
-                .into_any_element(),
-            Ok(_) => div()
-                .text_sm()
-                .text_color(th.muted_foreground)
-                .child("已保存")
-                .into_any_element(),
+        let status = match &check {
+            Err(e) => div().text_sm().text_color(p.red).child(e.to_string()),
+            Ok(_) if dirty => div().text_sm().text_color(p.orange).child("有未保存的修改"),
+            Ok(_) => div().text_sm().text_color(p.label2).child("已保存"),
         };
         v_flex()
             .size_full()
-            .p_6()
+            .w_full()
+            .max_w(px(680.))
+            .mx_auto()
+            .px_10()
+            .pt_1()
+            .pb_6()
             .gap_3()
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("热词"))
+            .child(
+                div()
+                    .text_2xl()
+                    .font_weight(FontWeight::BOLD)
+                    .child("热词"),
+            )
             .child(
                 div()
                     .text_sm()
-                    .text_color(th.muted_foreground)
-                    .child("语音识别时会优先识别这些词。一行一个，每个最多 50 个字符，最多 5000 个；保存时自动去掉空行和重复项。所有 Mac 共用。"),
+                    .line_height(rems(1.5))
+                    .text_color(p.label2)
+                    .child("语音识别时会优先识别这些词，例如人名、项目名、专有名词。一行一个，每个最多 50 个字符，最多 5000 个；保存时自动去掉空行和重复项。所有 Mac 共用。"),
             )
-            .child(div().flex_1().min_h_0().child(Textarea::new(&self.input).h_full()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p_1()
+                    .rounded(px(10.))
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(style::alpha(p.separator, 0.6))
+                    .child(Textarea::new(&self.input).appearance(false).h_full()),
+            )
             .child(
                 h_flex()
                     .gap_3()
-                    .child(div().text_sm().child(format!("{count} 个热词")))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(format!("{count} 个热词")),
+                    )
                     .child(status)
                     .child(div().flex_1())
                     .child(
                         Button::new("save-hotwords")
                             .primary()
-                            .small()
                             .label("保存  ⌘S")
                             .disabled(!dirty || check.is_err())
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),

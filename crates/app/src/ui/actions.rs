@@ -72,7 +72,10 @@ pub fn markdown_for(rec: &Recording) -> (String, String) {
         .transcript
         .as_ref()
         .map(|t| an_core::TranscriptView::new(&t.utterances, &speakers, &rec.edits.overrides));
-    let summary = rec.summary.as_ref().map(|s| (&s.summary, s.model.as_str()));
+    let summary = rec
+        .summary
+        .as_ref()
+        .map(|s| (&s.summary, s.model.as_str(), s.template()));
     let note = an_core::export::ExportNote {
         title: &rec.meta.title,
         recorded_at: rec

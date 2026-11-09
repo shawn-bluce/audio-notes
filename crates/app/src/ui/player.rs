@@ -105,6 +105,17 @@ impl PlayerModel {
         self.load_and(id, audio, Some(ms), cx);
     }
 
+    /// Pause `id` if it is playing.
+    pub fn pause(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some((c, p)) = &self.current
+            && c == id
+            && p.is_playing()
+        {
+            p.pause();
+            cx.notify();
+        }
+    }
+
     /// Seek without changing play state.
     pub fn seek(&mut self, id: &str, ms: u64, cx: &mut Context<Self>) {
         if let Some((c, p)) = &self.current

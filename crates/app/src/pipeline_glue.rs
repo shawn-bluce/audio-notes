@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use an_pipeline::{Keys, Pipeline, Services};
+use an_pipeline::{DeepSeekLlm, DoubaoAsr, Keys, Pipeline, Services};
 use an_store::Library;
 
 use crate::keychain::{KeyKind, KeyStore};
@@ -19,5 +19,15 @@ impl Keys for KeychainKeys {
 }
 
 pub fn start(lib: Arc<Library>, keys: Arc<KeyStore>) -> Pipeline {
-    Pipeline::start(lib, Services::production(Arc::new(KeychainKeys(keys))))
+    let mut services = Services::production(Arc::new(KeychainKeys(keys)));
+    // Development: point both APIs elsewhere (e.g. an unreachable address to
+    // exercise the UI without real, billed calls).
+    if let Ok(base) = std::env::var("AUDIO_NOTES_API_BASE") {
+        log::warn!("AUDIO_NOTES_API_BASE set: ASR and LLM calls go to {base}");
+        services.asr = Arc::new(DoubaoAsr {
+            base_url: base.clone(),
+        });
+        services.llm = Arc::new(DeepSeekLlm { base_url: base });
+    }
+    Pipeline::start(lib, services)
 }

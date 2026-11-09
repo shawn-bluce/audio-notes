@@ -9,6 +9,7 @@
 //! outcome unless the stage is still active, held by this Mac and on the same
 //! `run_id` (the run_id guard). Tests drive the same logic synchronously.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -17,7 +18,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use an_core::summary_input::build_input;
-use an_core::{TranscriptView, validate};
+use an_core::{SummaryTemplate, TranscriptView, template, validate};
 use an_services::asr::QueryOutcome;
 use an_store::download::ensure_local;
 use an_store::{
@@ -96,6 +97,30 @@ enum StepKind {
     Summarize,
 }
 
+/// How a stage run ended on this Mac. Only final outcomes: a failure that
+/// will be retried automatically is not one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StageEnd {
+    /// Speech recognition finished. `speech` is false when nothing was said;
+    /// `summary_started` when automation started the AI summary right away.
+    TranscriptionDone { speech: bool, summary_started: bool },
+    /// The AI summary was written.
+    SummaryDone,
+    /// The stage failed for good (no automatic retry left).
+    Failed { error: String },
+}
+
+/// A stage run of recording `id` that ended on this Mac, published by
+/// [`Pipeline::subscribe`] once its result is committed. Results discarded
+/// by the run_id guard, other Macs' work and stages found finished at
+/// startup never produce one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StageEvent {
+    pub id: String,
+    pub stage: StageKind,
+    pub end: StageEnd,
+}
+
 /// One unit of work for a worker.
 struct Step {
     kind: StepKind,
@@ -133,6 +158,7 @@ struct Inner {
     tx: Mutex<Option<mpsc::Sender<Msg>>>,
     stopped: AtomicBool,
     thread: Mutex<Option<JoinHandle<()>>>,
+    subscribers: Mutex<Vec<async_channel::Sender<StageEvent>>>,
 }
 
 /// Handle to the processing pipeline. Cheap to clone; all clones drive the
@@ -175,6 +201,7 @@ impl Pipeline {
                 tx: Mutex::new(tx),
                 stopped: AtomicBool::new(false),
                 thread: Mutex::new(None),
+                subscribers: Mutex::new(Vec::new()),
             }),
         }
     }
@@ -233,11 +260,17 @@ impl Pipeline {
         r
     }
 
-    /// Saves `context` (the optional background note, ≤1000 chars) on the
-    /// recording and starts (or reruns) the AI summary on this Mac. On
-    /// refusal returns the Chinese reason and changes nothing.
-    pub fn run_summary(&self, id: &str, context: &str) -> Result<(), String> {
-        let r = self.inner.start_summary(id, context);
+    /// Saves `context` (the optional background note, ≤1000 chars) and the
+    /// chosen `template` on the recording and starts (or reruns) the AI
+    /// summary on this Mac. On refusal returns the Chinese reason and changes
+    /// nothing.
+    pub fn run_summary(
+        &self,
+        id: &str,
+        context: &str,
+        template: SummaryTemplate,
+    ) -> Result<(), String> {
+        let r = self.inner.start_summary(id, context, template);
         if r.is_ok() {
             self.wake();
         }
@@ -267,6 +300,13 @@ impl Pipeline {
             Ok(()) => log::info!("auto transcription of {id} started"),
             Err(e) => log::info!("auto transcription of {id} not started: {e}"),
         }
+    }
+
+    /// Stage runs that end on this Mac from now on (see [`StageEvent`]).
+    pub fn subscribe(&self) -> async_channel::Receiver<StageEvent> {
+        let (tx, rx) = async_channel::unbounded();
+        self.inner.subscribers.lock().unwrap().push(tx);
+        rx
     }
 
     /// Makes the scheduler look for work now.
@@ -429,6 +469,7 @@ enum Outcome {
     Summarized {
         outcome: an_services::llm::SummaryOutcome,
         transcript_run: String,
+        template: SummaryTemplate,
     },
     SummaryError(an_services::llm::LlmError),
 }
@@ -469,7 +510,12 @@ impl Inner {
             .map_err(refusal)
     }
 
-    fn start_summary(&self, id: &str, context: &str) -> Result<(), String> {
+    fn start_summary(
+        &self,
+        id: &str,
+        context: &str,
+        template: SummaryTemplate,
+    ) -> Result<(), String> {
         let context = validate::summary_context(context).map_err(|e| e.to_string())?;
         let now = self.now();
         let key = self.services.llm_key().is_some();
@@ -492,8 +538,9 @@ impl Inner {
                 };
                 summary_rules(&job, text, key, &self.me, now).map_err(StoreError::Invalid)?;
                 let mut meta = t.read_meta()?;
-                if meta.summary_context != context {
+                if meta.summary_context != context || meta.summary_template != template.id() {
                     meta.summary_context = context.clone();
+                    meta.summary_template = template.id().to_string();
                     t.write_meta(&meta)?;
                 }
                 job.summary = new_stage(&self.me, now);
@@ -677,20 +724,54 @@ impl Inner {
             return Outcome::Fail("请先在设置里填写 DeepSeek API Key".into());
         };
         let settings = self.lib.settings();
+        let template = template::resolve(&rec.meta.summary_template, &settings.default_template);
         match self
             .services
             .llm
-            .summarize(&key, &settings.model, &settings.effort, &input)
+            .summarize(&key, &settings.model, &settings.effort, template, &input)
         {
             Ok(outcome) => Outcome::Summarized {
                 outcome,
                 transcript_run: tr.run_id.clone(),
+                template,
             },
             Err(e) => Outcome::SummaryError(e),
         }
     }
 
+    /// Commits `outcome`, then publishes a [`StageEvent`] if the commit put
+    /// the stage into a final state.
     fn apply(&self, step: &Step, outcome: Outcome) -> Result<bool, StoreError> {
+        // Set by the commit closures where they end the stage; published
+        // only when the commit actually happened.
+        let ended: Cell<Option<StageEnd>> = Cell::new(None);
+        let r = self.commit_outcome(step, outcome, &ended);
+        if let Ok(true) = r
+            && let Some(end) = ended.take()
+        {
+            self.emit(StageEvent {
+                id: step.rec.id.clone(),
+                stage: step.stage(),
+                end,
+            });
+        }
+        r
+    }
+
+    fn emit(&self, ev: StageEvent) {
+        log::debug!("stage event {ev:?}");
+        self.subscribers
+            .lock()
+            .unwrap()
+            .retain(|tx| tx.try_send(ev.clone()).is_ok());
+    }
+
+    fn commit_outcome(
+        &self,
+        step: &Step,
+        outcome: Outcome,
+        ended: &Cell<Option<StageEnd>>,
+    ) -> Result<bool, StoreError> {
         let id = step.rec.id.as_str();
         let kind = step.stage();
         let run = step.run_id.as_str();
@@ -700,8 +781,9 @@ impl Inner {
                 log::warn!("{kind:?} of {id} failed: {msg}");
                 let s = kind.of_mut(job);
                 s.state = StageState::Failed;
-                s.error = msg;
+                s.error = msg.clone();
                 s.next_at = None;
+                ended.set(Some(StageEnd::Failed { error: msg }));
                 Ok(())
             }
         };
@@ -753,6 +835,9 @@ impl Inner {
                             s.state = StageState::Failed;
                             s.error = "识别超时：6 小时内没有完成".into();
                             s.next_at = None;
+                            ended.set(Some(StageEnd::Failed {
+                                error: s.error.clone(),
+                            }));
                         } else {
                             s.next_at = Some(now + poll_interval(elapsed));
                             s.error = err;
@@ -790,13 +875,19 @@ impl Inner {
                         meta.duration_ms = d as u64;
                         t.write_meta(&meta)?;
                     }
-                    self.maybe_auto_summarize(id, &meta.origin_device, speech, job, now);
+                    let summary_started =
+                        self.maybe_auto_summarize(id, &meta.origin_device, speech, job, now);
+                    ended.set(Some(StageEnd::TranscriptionDone {
+                        speech,
+                        summary_started,
+                    }));
                     Ok(())
                 })
             }
             Outcome::Summarized {
                 outcome,
                 transcript_run,
+                template,
             } => self
                 .commit(id, kind, run, |t, job| {
                     if job.transcription.state != StageState::Done
@@ -812,6 +903,7 @@ impl Inner {
                         transcript_run,
                         run_id: run.to_string(),
                         created_at: Some(now),
+                        template: template.id().to_string(),
                     })?;
                     let mut meta = t.read_meta()?;
                     if !meta.title_manual && !title.is_empty() && meta.title != title {
@@ -822,7 +914,8 @@ impl Inner {
                     s.state = StageState::Done;
                     s.error.clear();
                     s.next_at = None;
-                    log::info!("summary of {id} done");
+                    log::info!("summary of {id} done ({})", template.id());
+                    ended.set(Some(StageEnd::SummaryDone));
                     Ok(())
                 })
                 .or_else(|e| match e {
@@ -850,7 +943,8 @@ impl Inner {
 
     /// Automation after a successful transcription (inside its commit):
     /// start the summary when `auto_summarize` is on, the recording
-    /// originates from this Mac, there is speech and a DeepSeek key.
+    /// originates from this Mac, there is speech and a DeepSeek key. Returns
+    /// whether it started one.
     fn maybe_auto_summarize(
         &self,
         id: &str,
@@ -858,18 +952,19 @@ impl Inner {
         speech: bool,
         job: &mut JobFile,
         now: DateTime<Utc>,
-    ) {
+    ) -> bool {
         if !self.lib.settings().auto_summarize || origin != self.me.id || !speech {
-            return;
+            return false;
         }
         if self.services.llm_key().is_none() {
             log::info!("auto summary of {id} skipped: no DeepSeek key");
-            return;
+            return false;
         }
         if stage_view(&job.summary, &self.me, now).is_active() {
-            return;
+            return false;
         }
         job.summary = new_stage(&self.me, now);
         log::info!("auto summary of {id} started, run {}", job.summary.run_id);
+        true
     }
 }

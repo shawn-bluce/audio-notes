@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use an_core::{Summary, Utterance};
+use an_core::{Summary, SummaryTemplate, Utterance};
 use chrono::{DateTime, FixedOffset, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +30,9 @@ pub struct Meta {
     pub mime: String,
     pub tags: Vec<String>,
     pub summary_context: String,
+    /// Summary template id chosen for this recording ("" = the library
+    /// default). Unknown ids mean Meeting.
+    pub summary_template: String,
     pub origin_device: String,
     /// Set when the recording was recovered from a crashed session.
     pub recovered: bool,
@@ -46,6 +49,7 @@ impl Default for Meta {
             mime: String::new(),
             tags: Vec::new(),
             summary_context: String::new(),
+            summary_template: String::new(),
             origin_device: String::new(),
             recovered: false,
         }
@@ -74,6 +78,9 @@ pub struct EditsFile {
     pub me: String,
     /// Sentence index -> replacement text ("" deletes the sentence).
     pub overrides: BTreeMap<usize, String>,
+    /// Merged speaker id -> the speaker it counts as (see
+    /// [`an_core::Speakers::merges`]).
+    pub speaker_merges: BTreeMap<String, String>,
 }
 
 impl EditsFile {
@@ -85,7 +92,15 @@ impl EditsFile {
             } else {
                 Some(self.me.clone())
             },
+            merges: self.speaker_merges.clone(),
         }
+    }
+
+    /// Stores speakers changed with [`an_core::Speakers`]' methods.
+    pub fn set_speakers(&mut self, speakers: an_core::Speakers) {
+        self.speaker_names = speakers.names;
+        self.me = speakers.me.unwrap_or_default();
+        self.speaker_merges = speakers.merges;
     }
 }
 
@@ -101,6 +116,16 @@ pub struct SummaryFile {
     /// Summary run that produced it (guards against stale writes).
     pub run_id: String,
     pub created_at: Option<DateTime<Utc>>,
+    /// Template id the summary was written with ("" = written before
+    /// templates existed, i.e. Meeting).
+    pub template: String,
+}
+
+impl SummaryFile {
+    /// The template this summary was written with (Meeting when unknown).
+    pub fn template(&self) -> SummaryTemplate {
+        SummaryTemplate::from_id_or_default(&self.template)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -164,6 +189,9 @@ pub struct Settings {
     pub auto_summarize: bool,
     pub model: String,
     pub effort: String,
+    /// Summary template id for recordings without their own choice (and for
+    /// automatic summaries); always a known id.
+    pub default_template: String,
 }
 
 impl Default for Settings {
@@ -173,6 +201,7 @@ impl Default for Settings {
             auto_summarize: false,
             model: DEFAULT_MODEL.to_string(),
             effort: DEFAULT_EFFORT.to_string(),
+            default_template: SummaryTemplate::Meeting.id().to_string(),
         }
     }
 }
@@ -203,6 +232,11 @@ impl Settings {
         {
             s.effort = e.clone();
         }
+        if let Some(serde_json::Value::String(t)) = map.get("default_template")
+            && let Some(t) = SummaryTemplate::from_id(t)
+        {
+            s.default_template = t.id().to_string();
+        }
         s
     }
 }
@@ -231,6 +265,76 @@ mod tests {
         assert!(!s.auto_summarize);
         assert_eq!(s.model, DEFAULT_MODEL);
         assert_eq!(s.effort, "max");
+    }
+
+    #[test]
+    fn settings_default_template() {
+        assert_eq!(Settings::default().default_template, "meeting");
+        let s = Settings::from_json(br#"{"default_template":"lecture"}"#);
+        assert_eq!(s.default_template, "lecture");
+        for junk in [
+            r#"{"default_template":"podcast"}"#,
+            r#"{"default_template":3}"#,
+            "{}",
+        ] {
+            assert_eq!(
+                Settings::from_json(junk.as_bytes()).default_template,
+                "meeting",
+                "{junk}"
+            );
+        }
+        let round = Settings::from_json(&serde_json::to_vec(&s).unwrap());
+        assert_eq!(round, s);
+    }
+
+    #[test]
+    fn edits_speaker_merges_round_trip() {
+        // Files written before merges existed parse with none.
+        let old: EditsFile =
+            serde_json::from_str(r#"{"transcript_run":"r","speaker_names":{"1":"小明"},"me":"1"}"#)
+                .unwrap();
+        assert!(old.speaker_merges.is_empty());
+        let mut sp = old.speakers();
+        sp.merge("2", "1");
+        let mut e = old.clone();
+        e.set_speakers(sp);
+        assert_eq!(e.speaker_merges.get("2").map(String::as_str), Some("1"));
+        assert_eq!(e.me, "1");
+        let back: EditsFile = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
+        assert_eq!(back, e);
+        assert_eq!(back.speakers().resolve("2"), "1");
+        let mut sp = back.speakers();
+        sp.reset_all();
+        e.set_speakers(sp);
+        assert!(e.speaker_names.is_empty() && e.me.is_empty() && e.speaker_merges.is_empty());
+        assert_eq!(e.transcript_run, "r");
+    }
+
+    #[test]
+    fn template_fields_default_and_round_trip() {
+        let m: Meta =
+            serde_json::from_str(r#"{"title":"x","created_at":"2026-11-06T14:30:12+08:00"}"#)
+                .unwrap();
+        assert_eq!(m.summary_template, "");
+        let m2 = Meta {
+            summary_template: "memo".into(),
+            ..m
+        };
+        let back: Meta = serde_json::from_str(&serde_json::to_string(&m2).unwrap()).unwrap();
+        assert_eq!(back.summary_template, "memo");
+
+        let old: SummaryFile = serde_json::from_str(r#"{"title":"t","model":"m"}"#).unwrap();
+        assert_eq!(old.template, "");
+        assert_eq!(old.template(), SummaryTemplate::Meeting);
+        let unknown: SummaryFile = serde_json::from_str(r#"{"template":"podcast"}"#).unwrap();
+        assert_eq!(unknown.template(), SummaryTemplate::Meeting);
+        let new = SummaryFile {
+            template: "interview".into(),
+            ..old
+        };
+        let back: SummaryFile =
+            serde_json::from_str(&serde_json::to_string(&new).unwrap()).unwrap();
+        assert_eq!(back.template(), SummaryTemplate::Interview);
     }
 
     #[test]

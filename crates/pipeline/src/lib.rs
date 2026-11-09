@@ -9,16 +9,18 @@
 //!
 //! All state is in each recording's `job.json` (library protocol v1), so a
 //! restart resumes where it left off, and other Macs see who is running what.
-//! The pipeline emits no events of its own: every change goes through
-//! [`an_store::Library::transaction`], which reloads the recording and
-//! publishes a `LibraryEvent::Changed` to the library's subscribers.
+//! Every change goes through [`an_store::Library::transaction`], which
+//! reloads the recording and publishes a `LibraryEvent::Changed` to the
+//! library's subscribers. On top of that, [`Pipeline::subscribe`] reports
+//! stage runs that ended on this Mac ([`StageEvent`]), for notifications.
 
 mod engine;
 pub mod rules;
 mod services;
 
 pub use engine::{
-    ASR_MAX_PROCESSING, ASR_RETRY_DELAYS, LLM_RETRY_DELAYS, Pipeline, StageKind, poll_interval,
+    ASR_MAX_PROCESSING, ASR_RETRY_DELAYS, LLM_RETRY_DELAYS, Pipeline, StageEnd, StageEvent,
+    StageKind, poll_interval,
 };
 pub use rules::{
     HEARTBEAT_EVERY, HEARTBEAT_STALE, StageView, check_summary, check_transcription, has_text,
