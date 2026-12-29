@@ -422,13 +422,9 @@ impl AppCore {
 
     // ----- API keys (this Mac's Keychain) -----
 
-    /// The saved key, for the Settings field; "" when none.
-    pub fn api_key(&self, kind: KeyKind) -> String {
-        self.inner
-            .keys
-            .get()
-            .and_then(|k| k.get(kind))
-            .unwrap_or_default()
+    /// Whether a key is saved. The key itself never goes to the interface.
+    pub fn has_api_key(&self, kind: KeyKind) -> bool {
+        self.inner.keys.get().is_some_and(|k| k.get(kind).is_some())
     }
 
     /// Saves a key, or clears it when empty. Returns what to tell the user.

@@ -247,7 +247,7 @@ private struct KeyRow: View {
         .onChange(of: app.libraryState, load)
     }
 
-    private func load() { isSaved = !app.core.apiKey(kind: kind).isEmpty }
+    private func load() { isSaved = app.core.hasApiKey(kind: kind) }
 
     private func save() {
         if let draft, !draft.isEmpty { store(draft) }

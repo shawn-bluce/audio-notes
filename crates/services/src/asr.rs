@@ -108,28 +108,8 @@ const SPX: Format = Format {
     codec: None,
 };
 
-/// How to describe a media type (base type, no parameters) to the API, or
-/// `None` when the API cannot read it. This is the complete list of types
-/// the API accepts (the Go app's `FormatFor` table, verbatim).
-pub fn format_for_mime(media_type: &str) -> Option<Format> {
-    Some(match media_type.trim().to_ascii_lowercase().as_str() {
-        // MP4/AAC: what MediaRecorder / AVFoundation produce and what .m4a
-        // files are. Verified: such a recording transcribes as m4a.
-        "audio/mp4" | "audio/x-m4a" | "audio/m4a" => M4A,
-        // Raw ADTS AAC streams.
-        "audio/aac" | "audio/x-aac" => AAC,
-        "audio/mpeg" | "audio/mp3" => MP3,
-        "audio/wav" | "audio/wave" | "audio/x-wav" => WAV,
-        // Ogg Opus. The API's only non-PCM codec is opus.
-        "audio/ogg" | "audio/opus" => OGG_OPUS,
-        "audio/amr" => AMR,
-        "audio/speex" | "audio/x-speex" => SPX,
-        _ => return None,
-    })
-}
-
 /// How to describe a file with this extension (without the dot, any case)
-/// to the API; the extension counterpart of [`format_for_mime`].
+/// to the API, or `None` when the API cannot read it.
 pub fn format_for_extension(ext: &str) -> Option<Format> {
     Some(match ext.to_ascii_lowercase().as_str() {
         "m4a" | "mp4" => M4A,
@@ -998,20 +978,6 @@ mod tests {
 
     #[test]
     fn format_tables() {
-        for (mt, want) in [
-            ("audio/mp4", "m4a"),
-            ("audio/aac", "aac"),
-            ("audio/mpeg", "mp3"),
-            ("audio/wav", "wav"),
-            ("audio/ogg", "ogg"),
-            ("Audio/X-M4A", "m4a"),
-        ] {
-            assert_eq!(format_for_mime(mt).map(|f| f.name), Some(want), "{mt}");
-        }
-        for mt in ["audio/webm", "audio/flac", "video/mp4", "text/html"] {
-            assert_eq!(format_for_mime(mt), None, "{mt}");
-        }
-        assert_eq!(format_for_mime("audio/opus"), Some(OGG_OPUS));
         for (ext, want) in [
             ("m4a", "m4a"),
             ("MP4", "m4a"),

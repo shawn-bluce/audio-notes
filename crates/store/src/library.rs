@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, SystemTime};
 
@@ -138,7 +137,6 @@ pub struct Library {
     locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     root_lock: Mutex<()>,
     subscribers: Mutex<Vec<async_channel::Sender<LibraryEvent>>>,
-    generation: AtomicU64,
     watcher: Mutex<Option<crate::watch::Watcher>>,
 }
 
@@ -158,7 +156,6 @@ impl Library {
             locks: Mutex::new(HashMap::new()),
             root_lock: Mutex::new(()),
             subscribers: Mutex::new(Vec::new()),
-            generation: AtomicU64::new(0),
             watcher: Mutex::new(None),
         });
         lib.scan();
@@ -179,11 +176,6 @@ impl Library {
         &self.device
     }
 
-    /// Bumped on every change; cheap way for UIs to detect staleness.
-    pub fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Relaxed)
-    }
-
     pub fn subscribe(&self) -> async_channel::Receiver<LibraryEvent> {
         let (tx, rx) = async_channel::unbounded();
         self.subscribers.lock().unwrap().push(tx);
@@ -191,7 +183,6 @@ impl Library {
     }
 
     fn emit(&self, ev: LibraryEvent) {
-        self.generation.fetch_add(1, Ordering::Relaxed);
         let mut subs = self.subscribers.lock().unwrap();
         subs.retain(|s| s.try_send(ev.clone()).is_ok());
     }
@@ -472,14 +463,6 @@ impl Library {
         f(&mut s);
         write_json(&self.paths.settings(), &s)?;
         drop(g);
-        self.reload_settings();
-        Ok(())
-    }
-
-    pub fn set_settings(&self, s: &Settings) -> StoreResult<()> {
-        let _g = self.root_lock.lock().unwrap();
-        write_json(&self.paths.settings(), s)?;
-        drop(_g);
         self.reload_settings();
         Ok(())
     }

@@ -13,12 +13,7 @@ final class RecordingModel {
     private(set) var sentences: [SentenceInfo] = []
     private(set) var speakers: [SpeakerInfo] = []
 
-    private var chosenTab: DetailTab?
-    /// The tab the user picked, or whichever has something to show.
-    var tab: DetailTab {
-        get { chosenTab ?? .summary }
-        set { chosenTab = newValue }
-    }
+    var tab = DetailTab.summary
     /// There is something to read; otherwise only the progress is shown.
     var isNote: Bool { detail.summary != nil || detail.transcript != nil }
 

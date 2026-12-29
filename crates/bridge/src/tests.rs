@@ -281,11 +281,12 @@ fn missing_key_disables_the_stage_with_a_reason() {
         a.core.set_api_key(KeyKind::Asr, " ".into()).unwrap(),
         "已清除 豆包语音识别 API Key"
     );
+    assert!(!a.core.has_api_key(KeyKind::Asr));
     let t = a.detail(&id).transcription_action;
     assert!(!t.enabled && t.reason.unwrap().contains("API Key"));
     assert!(a.core.run_transcription(id).is_err());
     a.core.set_api_key(KeyKind::Asr, "k".into()).unwrap();
-    assert_eq!(a.core.api_key(KeyKind::Asr), "k");
+    assert!(a.core.has_api_key(KeyKind::Asr));
 }
 
 #[test]

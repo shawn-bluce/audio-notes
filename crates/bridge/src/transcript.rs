@@ -29,8 +29,6 @@ pub struct SentenceInfo {
     pub parts: Vec<RichPart>,
     /// The user corrected this sentence.
     pub edited: bool,
-    /// The speaker differs from the previous sentence's.
-    pub turn_start: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -121,7 +119,6 @@ impl Transcript {
                     .filter(|p| p.iter().any(|p| p.fix.is_some()))
                     .unwrap_or_default(),
                 edited: s.edited,
-                turn_start: s.turn_start,
             })
             .collect()
     }

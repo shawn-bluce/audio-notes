@@ -6,11 +6,11 @@ import SwiftUI
 enum Theme {
     /// Behind the content.
     static let bg = color(dark: 0x19191B, light: 0xFFFFFF)
-    /// Behind the sidebar and the player.
+    /// Behind floating panels where there is no glass (before macOS 26).
     static let side = color(dark: 0x212124, light: 0xF4F4F6)
     /// Cards, fields and other quiet surfaces.
     static let fill = color(dark: 0x262629, light: 0xF4F4F6)
-    /// Selected, hovered, or a control on the sidebar.
+    /// Selected, hovered, or a control on a quiet surface.
     static let fill2 = color(dark: 0x343438, light: 0xE4E4E9)
     /// Selected, hovered, or a control on glass: lets it shine through.
     static let lift = color(dark: 0xFFFFFF, light: 0x000000, opacity: (0.11, 0.07))

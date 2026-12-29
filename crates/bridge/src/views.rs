@@ -182,8 +182,6 @@ pub struct RecordingDetail {
     pub folder: String,
     pub duration_ms: u64,
     pub corrupt: Vec<String>,
-    pub has_results: bool,
-    pub active: bool,
     pub progress: ProgressInfo,
     pub transcription_action: StageAction,
     pub summary_action: StageAction,
@@ -644,8 +642,6 @@ fn detail(
             .iter()
             .map(|c| format!("数据损坏：{}（{}）", c.path.display(), c.error))
             .collect(),
-        has_results: has_results(rec),
-        active: is_active(rec),
         progress: progress(rec, pipeline),
         transcription_action: action(
             &rec.job.transcription,

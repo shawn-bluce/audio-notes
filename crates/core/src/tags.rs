@@ -5,7 +5,7 @@
 //! most 32 chars. A recording's list keeps the user's order, holds at most
 //! 20 tags, and has no repeats ignoring case (the first spelling wins).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::textfmt::one_line;
 use crate::validate::{Field, MAX_TAG_CHARS, MAX_TAGS, ValidationError, check_line};
@@ -23,27 +23,6 @@ pub fn normalize_tag(raw: &str) -> Result<String, ValidationError> {
 
 fn key(tag: &str) -> String {
     tag.to_lowercase()
-}
-
-/// A whole list (e.g. as loaded or pasted): each tag normalized, blanks and
-/// case-insensitive repeats dropped (first spelling kept), order kept, at
-/// most 20.
-pub fn normalize_tags<S: AsRef<str>>(raw: &[S]) -> Result<Vec<String>, ValidationError> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    for t in raw {
-        let t = one_line(t.as_ref());
-        if t.is_empty() || seen.contains(&key(&t)) {
-            continue;
-        }
-        let t = normalize_tag(&t)?;
-        seen.insert(key(&t));
-        out.push(t);
-    }
-    if out.len() > MAX_TAGS {
-        return Err(ValidationError::TooManyTags { max: MAX_TAGS });
-    }
-    Ok(out)
 }
 
 /// `tags` with `raw` appended. A tag already there (ignoring case) leaves
@@ -98,36 +77,21 @@ mod tests {
         v.iter().map(|t| t.to_string()).collect()
     }
 
-    // Go TestTagsAndListFilters.
     #[test]
-    fn normalize_list() {
-        let got = normalize_tags(&["  工作 ", "鲲穹  项目", "工作", "work", "WORK"]).unwrap();
-        assert_eq!(got, ["工作", "鲲穹 项目", "work"]);
-        let long: String = std::iter::repeat_n('长', 33).collect();
+    fn normalize_one() {
+        assert_eq!(normalize_tag("  周会\t 复盘 ").unwrap(), "周会 复盘");
+        assert_eq!(normalize_tag(" "), Err(ValidationError::Empty(Field::Tag)));
         assert_eq!(
-            normalize_tags(&[long.as_str()]),
+            normalize_tag(&"长".repeat(33)),
             Err(ValidationError::TooLong {
                 field: Field::Tag,
                 max: 32
             })
         );
         assert_eq!(
-            normalize_tags(&["a\u{7}"]),
+            normalize_tag("a\u{7}"),
             Err(ValidationError::ControlChar(Field::Tag))
         );
-        let many: Vec<String> = (1..=21).map(|i| i.to_string()).collect();
-        assert_eq!(
-            normalize_tags(&many),
-            Err(ValidationError::TooManyTags { max: 20 })
-        );
-        assert_eq!(normalize_tags(&many[..20]).unwrap().len(), 20);
-        assert!(normalize_tags(&["", "  "]).unwrap().is_empty());
-    }
-
-    #[test]
-    fn normalize_one() {
-        assert_eq!(normalize_tag("  周会\t 复盘 ").unwrap(), "周会 复盘");
-        assert_eq!(normalize_tag(" "), Err(ValidationError::Empty(Field::Tag)));
         let max: String = std::iter::repeat_n('标', 32).collect();
         assert_eq!(normalize_tag(&max).unwrap(), max);
         assert_eq!(

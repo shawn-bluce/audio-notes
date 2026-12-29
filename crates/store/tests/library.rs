@@ -322,11 +322,7 @@ fn settings_and_hotwords_roundtrip() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = open(&tmp.path().join("lib"), "A");
     assert_eq!(lib.settings(), Settings::default());
-    let s = Settings {
-        auto_transcribe: true,
-        ..Default::default()
-    };
-    lib.set_settings(&s).unwrap();
+    lib.update_settings(|s| s.auto_transcribe = true).unwrap();
     assert!(lib.settings().auto_transcribe);
     lib.set_hotwords(&["鲲穹".into(), "栖梧".into()]).unwrap();
     assert_eq!(lib.hotwords(), vec!["鲲穹", "栖梧"]);

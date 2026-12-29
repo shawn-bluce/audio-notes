@@ -96,12 +96,6 @@ pub struct Hit {
     pub transcript_snippet: Option<Snippet>,
 }
 
-impl Hit {
-    pub fn matched(&self, field: MatchField) -> bool {
-        self.fields.contains(&field)
-    }
-}
-
 /// Why a query was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SearchError {

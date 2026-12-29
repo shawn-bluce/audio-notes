@@ -149,7 +149,7 @@ Available steps (`macos/Sources/AudioNotes/Dev/DevScript.swift`):
 - `select:N`, `tab:summary|transcript`, `page:hotwords|settings|recordings`, `search:TEXT`, `focussearch`, `filter:TAG`, `sidebar:on|off`, `size:W,H`, `fullscreen`
 - `play`, `playfrom:N`, `seek:MS`, `speed`
 - `record`, `pause` (both toggle), `import:a|b`
-- `tag:X`, `rename:X`, `editsentence:N|TEXT`, `exportmd`, `auto:on|off`
+- `tag:X`, `rename:X`, `editsentence:N|TEXT`, `exportmd`, `copyall` (prints the start of the text to copy), `auto:on|off`
 - `todo:N`, `fix:WRONG|RIGHT`, `undo` (what the message at the bottom offers)
 - `hotwordquery:TEXT`, `addhotwords:a\nb`, `removehotword:X`, `bulk:a\nb` (without text only opens the editor)
 - `dialog:summary|delete|asr`, `press:BUTTON` (in an alert), `key:esc|space|up|down|return|cmd-return`

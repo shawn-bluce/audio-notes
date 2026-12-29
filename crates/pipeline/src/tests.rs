@@ -314,10 +314,12 @@ impl Mac {
 
     fn set_settings(&self, auto_transcribe: bool, auto_summarize: bool) {
         self.lib
-            .set_settings(&Settings {
-                auto_transcribe,
-                auto_summarize,
-                ..Default::default()
+            .update_settings(|s| {
+                *s = Settings {
+                    auto_transcribe,
+                    auto_summarize,
+                    ..Default::default()
+                }
             })
             .unwrap();
     }
@@ -1015,10 +1017,12 @@ fn poll_timeout_after_6h() {
 fn summary_success_retitles_and_uses_context_and_edits() {
     let (_d, mac) = one_mac();
     mac.lib
-        .set_settings(&Settings {
-            model: "deepseek-pro".into(),
-            effort: "high".into(),
-            ..Default::default()
+        .update_settings(|s| {
+            *s = Settings {
+                model: "deepseek-pro".into(),
+                effort: "high".into(),
+                ..Default::default()
+            }
         })
         .unwrap();
     let id = mac.add_recording();
@@ -1548,11 +1552,13 @@ fn scheduler_thread_runs_stages_one_step_at_a_time() {
 impl Mac {
     fn set_default_template(&self, auto: bool, template: &str) {
         self.lib
-            .set_settings(&Settings {
-                auto_transcribe: auto,
-                auto_summarize: auto,
-                default_template: template.into(),
-                ..Default::default()
+            .update_settings(|s| {
+                *s = Settings {
+                    auto_transcribe: auto,
+                    auto_summarize: auto,
+                    default_template: template.into(),
+                    ..Default::default()
+                }
             })
             .unwrap();
     }
