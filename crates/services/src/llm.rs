@@ -21,6 +21,7 @@ use std::io::Read;
 use std::time::Duration;
 
 use an_core::SummaryTemplate;
+use an_core::api::{DEFAULT_EFFORT, DEFAULT_MODEL, EFFORTS};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -28,18 +29,6 @@ use crate::http;
 
 /// Production endpoint.
 pub const DEFAULT_BASE_URL: &str = "https://api.deepseek.com";
-/// Model used when none is configured.
-pub const DEFAULT_MODEL: &str = "deepseek-flash";
-/// `reasoning.effort` used when none (or an unknown one) is configured.
-pub const DEFAULT_EFFORT: &str = "low";
-/// The `reasoning.effort` values the API accepts.
-pub const EFFORTS: [&str; 4] = ["none", "low", "high", "max"];
-
-/// Whether `effort` is a `reasoning.effort` the API accepts.
-pub fn valid_effort(effort: &str) -> bool {
-    EFFORTS.contains(&effort)
-}
-
 /// Bounds one answer, reasoning included. A 3-minute meeting took ~2.5k
 /// tokens with effort "low"; the headroom is for hour-long recordings.
 const MAX_OUTPUT_TOKENS: u32 = 16384;
@@ -203,7 +192,7 @@ impl Client {
                 model
             }
             .to_string(),
-            effort: if valid_effort(effort) {
+            effort: if EFFORTS.contains(&effort) {
                 effort
             } else {
                 DEFAULT_EFFORT
@@ -670,10 +659,6 @@ mod tests {
         assert_eq!((c.model(), c.effort()), ("deepseek-v4-pro", "max"));
         let c = Client::new(DEFAULT_BASE_URL, "k", "", "medium");
         assert_eq!(c.effort(), DEFAULT_EFFORT, "an unknown effort falls back");
-        for e in EFFORTS {
-            assert!(valid_effort(e));
-        }
-        assert!(!valid_effort("medium"));
     }
 
     #[test]

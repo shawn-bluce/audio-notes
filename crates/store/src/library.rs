@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, SystemTime};
 
+use an_core::export::ExportNote;
+use an_core::search::SearchDoc;
 use an_core::{TranscriptView, Utterance};
 use chrono::{DateTime, FixedOffset, Local};
 use serde::Deserialize;
@@ -82,6 +84,35 @@ impl Recording {
             &self.edits.overrides,
             &self.edits.fixes,
         ))
+    }
+    /// What the Markdown export shows, with `transcript` if it is wanted.
+    pub fn export_note<'a>(&'a self, transcript: Option<&'a TranscriptView>) -> ExportNote<'a> {
+        ExportNote {
+            title: &self.meta.title,
+            recorded_at: self.created_local().fixed_offset(),
+            duration_ms: self.meta.duration_ms as i64,
+            source: self.meta.source,
+            tags: &self.meta.tags,
+            context: &self.meta.summary_context,
+            summary: self
+                .summary
+                .as_ref()
+                .map(|s| (&s.summary, s.model.as_str(), s.template())),
+            done: self.todos_done(),
+            transcript,
+        }
+    }
+    /// What keyword search looks through. `transcript` is the plain text of
+    /// [`Self::transcript_view`].
+    pub fn search_doc<'a>(&'a self, transcript: &'a str) -> SearchDoc<'a> {
+        SearchDoc {
+            id: &self.id,
+            title: &self.meta.title,
+            tags: &self.meta.tags,
+            created_at: self.meta.created_at,
+            summary: self.summary.as_ref().map(|s| &s.summary),
+            transcript,
+        }
     }
     /// The to-dos checked off in the current summary.
     pub fn todos_done(&self) -> &BTreeSet<usize> {

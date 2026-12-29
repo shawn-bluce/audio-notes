@@ -83,8 +83,7 @@ private struct CopyButton: View {
     var body: some View {
         TextButton(copies > 0 ? "已复制" : "复制全文") {
             guard let text = text() else { return }
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
+            NSPasteboard.copy(text)
             copies += 1
         }
         .task(id: copies) {
@@ -201,7 +200,7 @@ private struct MergeQuestionAlert: ViewModifier {
     func body(content: Content) -> some View {
         content.alert(
             "已经有一位「\(model.merge?.into.label ?? "")」",
-            isPresented: Binding(get: { model.merge != nil }, set: { if !$0 { model.merge = nil } }),
+            isPresented: $model.merge.isPresent(),
             presenting: model.merge
         ) { question in
             Button("合并") { model.mergeSpeakers(question) }

@@ -9,6 +9,7 @@
 //!   corrections applied, speakers numbered and labelled).
 //! - [`fix`]: finding and replacing hotwords the ASR wrote with the wrong
 //!   characters.
+//! - [`api`]: what the speech recognizer and the summarizer accept.
 //! - [`day`]: dates relative to today, for lists.
 //! - [`textfmt`]: dates with weekdays, `m:ss` clocks, one-line fields.
 //! - [`search`]: keyword search with highlighted snippets.
@@ -16,6 +17,7 @@
 //! - [`summary_input`]: the text sent to the LLM for summarization.
 //! - [`template`]: AI summary scenario templates (ids, names, section labels).
 
+pub mod api;
 pub mod day;
 pub mod export;
 pub mod fix;
@@ -28,6 +30,7 @@ pub mod textfmt;
 pub mod transcript;
 pub mod validate;
 
+pub use api::AudioFormat;
 pub use fix::{Fixes, Suggester};
 pub use model::*;
 pub use template::{SectionLabels, SummaryTemplate};

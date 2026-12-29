@@ -232,9 +232,10 @@ final class AppModel {
     }
 
     /// Whether the user is looking at this recording right now.
-    private func isViewing(_ id: String) -> Bool {
-        MainWindow.isFrontmost && page == .recordings && recording?.id == id
-    }
+    private func isViewing(_ id: String) -> Bool { MainWindow.isFrontmost && isSelected(id) }
+
+    /// Whether the window shows this recording.
+    func isSelected(_ id: String) -> Bool { page == .recordings && recording?.id == id }
 
     func stageEnded(_ notice: StageNotice) {
         if isViewing(notice.recording) {
@@ -423,7 +424,7 @@ final class AppModel {
 
     func rename(_ id: String) {
         select(id)
-        if recording?.id == id, page == .recordings { recording?.startTitleEdit() }
+        if isSelected(id) { recording?.startTitleEdit() }
     }
 
     // MARK: Files
@@ -460,13 +461,19 @@ final class AppModel {
     }
 
     func copy(_ text: String, what: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        NSPasteboard.copy(text)
         show(.success, "已复制\(what)")
     }
 
     func reveal(_ path: String) {
         NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: path)])
+    }
+}
+
+extension NSPasteboard {
+    static func copy(_ text: String) {
+        general.clearContents()
+        general.setString(text, forType: .string)
     }
 }
 

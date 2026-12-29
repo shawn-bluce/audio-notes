@@ -119,7 +119,7 @@ private struct RecordingList: View {
                                 .foregroundStyle(Theme.sub)
                                 .padding(EdgeInsets(top: 14, leading: 10, bottom: 4, trailing: 10))
                         }
-                        RowButton(isOn: isSelected(row.id)) {
+                        RowButton(isOn: app.isSelected(row.id)) {
                             app.select(row.id)
                             isFocused = true
                         } label: {
@@ -156,8 +156,6 @@ private struct RecordingList: View {
             }
         }
     }
-
-    private func isSelected(_ id: String) -> Bool { app.page == .recordings && app.recording?.id == id }
 
     private var emptyText: String {
         switch app.libraryState {
@@ -266,7 +264,7 @@ private struct SearchResults: View {
                 case .success(let hits):
                     message("\(hits.count) 条结果")
                     ForEach(hits, id: \.id) { hit in
-                        RowButton(isOn: app.page == .recordings && app.recording?.id == hit.id) {
+                        RowButton(isOn: app.isSelected(hit.id)) {
                             app.select(hit.id, tab: hit.showTranscript ? .transcript : .summary)
                         } label: {
                             HitRow(hit: hit)

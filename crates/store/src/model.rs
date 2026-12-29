@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use an_core::api::{DEFAULT_EFFORT, DEFAULT_MODEL, EFFORTS};
 use an_core::{Fixes, Summary, SummaryTemplate, Utterance};
 use chrono::{DateTime, FixedOffset, Utc};
 use serde::{Deserialize, Serialize};
@@ -206,11 +207,6 @@ pub struct JobFile {
     pub transcription: Stage,
     pub summary: Stage,
 }
-
-/// Reasoning effort accepted by the summarizer.
-pub const EFFORTS: [&str; 4] = ["none", "low", "high", "max"];
-pub const DEFAULT_MODEL: &str = "deepseek-flash";
-pub const DEFAULT_EFFORT: &str = "low";
 
 /// `settings.json`, shared by every Mac.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

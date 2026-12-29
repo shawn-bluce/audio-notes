@@ -2,19 +2,9 @@
 
 use std::path::Path;
 
-pub const MAX_IMPORT_BYTES: u64 = 500 * 1024 * 1024;
+use an_core::AudioFormat;
 
-/// Extensions the speech recognizer can read, with their MIME types.
-pub const SUPPORTED: [(&str, &str); 8] = [
-    ("m4a", "audio/mp4"),
-    ("aac", "audio/aac"),
-    ("mp3", "audio/mpeg"),
-    ("wav", "audio/wav"),
-    ("ogg", "audio/ogg"),
-    ("opus", "audio/ogg"),
-    ("amr", "audio/amr"),
-    ("spx", "audio/ogg"),
-];
+pub const MAX_IMPORT_BYTES: u64 = 500 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportInfo {
@@ -35,7 +25,7 @@ pub fn inspect_import(path: &Path) -> Result<ImportInfo, String> {
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
-    let Some((_, mime)) = SUPPORTED.iter().find(|(e, _)| *e == ext) else {
+    let Some(format) = AudioFormat::from_extension(&ext) else {
         let shown = if ext.is_empty() {
             "无扩展名".to_string()
         } else {
@@ -72,7 +62,7 @@ pub fn inspect_import(path: &Path) -> Result<ImportInfo, String> {
         .collect();
     Ok(ImportInfo {
         ext,
-        mime: mime.to_string(),
+        mime: format.mime.to_string(),
         size,
         duration_ms: audio_duration_ms(path).unwrap_or(0),
         title,

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use an_core::search::{MatchField, SearchDoc, Snippet};
+use an_core::search::{MatchField, Snippet};
 use an_core::{Suggester, SummaryTemplate};
 use an_pipeline::{Pipeline, StageView};
 use an_store::{Recording, StageState};
@@ -252,12 +252,15 @@ pub fn summary_templates() -> Vec<TemplateInfo> {
 /// All reasoning efforts, weakest first.
 #[uniffi::export]
 pub fn efforts() -> Vec<String> {
-    an_store::EFFORTS.iter().map(|e| e.to_string()).collect()
+    an_core::api::EFFORTS
+        .iter()
+        .map(|e| e.to_string())
+        .collect()
 }
 
 #[uniffi::export]
 pub fn default_model() -> String {
-    an_store::DEFAULT_MODEL.into()
+    an_core::api::DEFAULT_MODEL.into()
 }
 
 /// `12:34` / `1:02:03`.
@@ -824,20 +827,7 @@ fn summary_text(rec: &Recording) -> Option<String> {
 
 fn markdown(rec: &Recording) -> MarkdownFile {
     let view = rec.transcript_view();
-    let note = an_core::export::ExportNote {
-        title: &rec.meta.title,
-        recorded_at: rec.created_local().fixed_offset(),
-        duration_ms: rec.meta.duration_ms as i64,
-        source: rec.meta.source,
-        tags: &rec.meta.tags,
-        context: &rec.meta.summary_context,
-        summary: rec
-            .summary
-            .as_ref()
-            .map(|s| (&s.summary, s.model.as_str(), s.template())),
-        done: rec.todos_done(),
-        transcript: view.as_ref(),
-    };
+    let note = rec.export_note(view.as_ref());
     MarkdownFile {
         name: an_core::export::default_file_name(&note.recorded_at, &rec.meta.title),
         text: an_core::export::markdown(&note),
@@ -853,14 +843,7 @@ fn search_all(query: &str, recs: &[Arc<Recording>]) -> AppResult<Vec<SearchHit>>
                 .unwrap_or_default()
         })
         .collect();
-    let docs = recs.iter().zip(&texts).map(|(r, t)| SearchDoc {
-        id: &r.id,
-        title: &r.meta.title,
-        tags: &r.meta.tags,
-        created_at: r.meta.created_at,
-        summary: r.summary.as_ref().map(|s| &s.summary),
-        transcript: t,
-    });
+    let docs = recs.iter().zip(&texts).map(|(r, t)| r.search_doc(t));
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let hits = an_core::search::search(query, docs).map_err(|e| AppError::new(e.to_string()))?;
     Ok(hits

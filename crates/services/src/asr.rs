@@ -31,6 +31,8 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::time::Duration;
 
+use an_core::AudioFormat;
+use an_core::validate::MAX_HOTWORDS;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
@@ -42,10 +44,6 @@ use crate::http;
 pub const DEFAULT_BASE_URL: &str = "https://openspeech.bytedance.com";
 /// "豆包录音文件识别模型 2.0", the only resource the key is granted.
 pub const RESOURCE_SEED_ASR: &str = "volc.seedasr.auc";
-/// The API's cap on hotwords per task; past it, the rest are silently
-/// dropped by the API. `submit` sends at most this many.
-pub const MAX_HOTWORDS: usize = 5000;
-
 const SUBMIT_PATH: &str = "/api/v3/auc/bigmodel/submit";
 const QUERY_PATH: &str = "/api/v3/auc/bigmodel/query";
 
@@ -70,64 +68,8 @@ const MAX_ERROR_BODY: usize = 512;
 /// every chunk but the last encodes without padding.
 const CHUNK: usize = 48 * 1024;
 
-/// How an audio file is described to the API (`audio.format` / `audio.codec`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Format {
-    /// `audio.format`: wav / mp3 / ogg / spx / amr / aac / m4a.
-    pub name: &'static str,
-    /// `audio.codec`: `None` (server default, raw) or `Some("opus")`.
-    pub codec: Option<&'static str>,
-}
-
-const M4A: Format = Format {
-    name: "m4a",
-    codec: None,
-};
-const AAC: Format = Format {
-    name: "aac",
-    codec: None,
-};
-const MP3: Format = Format {
-    name: "mp3",
-    codec: None,
-};
-const WAV: Format = Format {
-    name: "wav",
-    codec: None,
-};
-const OGG_OPUS: Format = Format {
-    name: "ogg",
-    codec: Some("opus"),
-};
-const AMR: Format = Format {
-    name: "amr",
-    codec: None,
-};
-const SPX: Format = Format {
-    name: "spx",
-    codec: None,
-};
-
-/// How to describe a file with this extension (without the dot, any case)
-/// to the API, or `None` when the API cannot read it.
-pub fn format_for_extension(ext: &str) -> Option<Format> {
-    Some(match ext.to_ascii_lowercase().as_str() {
-        "m4a" | "mp4" => M4A,
-        "aac" => AAC,
-        "mp3" => MP3,
-        "wav" | "wave" => WAV,
-        "ogg" | "opus" => OGG_OPUS,
-        "amr" => AMR,
-        "spx" => SPX,
-        _ => return None,
-    })
-}
-
-/// [`format_for_extension`] of a path's extension.
-pub fn format_for_path(path: &Path) -> Option<Format> {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .and_then(format_for_extension)
+fn format_of(path: &Path) -> Option<AudioFormat> {
+    AudioFormat::from_extension(path.extension()?.to_str()?)
 }
 
 /// A failed submit or query.
@@ -293,7 +235,7 @@ impl Client {
     /// The body is streamed: the audio is base64-encoded into the request as
     /// it is read, so memory does not grow with the file size.
     pub fn submit(&self, task_id: &str, audio: &Path, hotwords: &[String]) -> Result<(), AsrError> {
-        let format = format_for_path(audio).ok_or_else(|| {
+        let format = format_of(audio).ok_or_else(|| {
             AsrError::UnsupportedFormat(audio.extension().map_or_else(
                 || "（无扩展名）".to_string(),
                 |e| e.to_string_lossy().into_owned(),
@@ -459,6 +401,7 @@ fn request_options(hotwords: &[String]) -> serde_json::Value {
         // correct_table_id) are not used.
         let words: Vec<_> = hotwords
             .iter()
+            // Past its cap the API silently drops the rest.
             .take(MAX_HOTWORDS)
             .map(|w| json!({ "word": w }))
             .collect();
@@ -491,7 +434,7 @@ struct SubmitBody<R> {
 }
 
 impl<R: Read> SubmitBody<R> {
-    fn new(audio: R, format: Format, hotwords: &[String]) -> Self {
+    fn new(audio: R, format: AudioFormat, hotwords: &[String]) -> Self {
         let mut head = json!({ "format": format.name });
         if let Some(codec) = format.codec {
             head["codec"] = json!(codec);
@@ -939,7 +882,8 @@ mod tests {
         ] {
             let audio: Vec<u8> = (0..len).map(|i| (i * 7 % 251) as u8).collect();
             for buf_len in [1, 7, 64 * 1024] {
-                let mut body = SubmitBody::new(Cursor::new(&audio), OGG_OPUS, &["词".to_string()]);
+                let mut body =
+                    SubmitBody::new(Cursor::new(&audio), format("ogg"), &["词".to_string()]);
                 let mut out = Vec::new();
                 let mut buf = vec![0u8; buf_len];
                 loop {
@@ -971,34 +915,13 @@ mod tests {
                 Err(io::Error::other("disk gone"))
             }
         }
-        let mut body = SubmitBody::new(Broken, M4A, &[]);
+        let mut body = SubmitBody::new(Broken, format("m4a"), &[]);
         let mut out = Vec::new();
         assert!(body.read_to_end(&mut out).is_err());
     }
 
-    #[test]
-    fn format_tables() {
-        for (ext, want) in [
-            ("m4a", "m4a"),
-            ("MP4", "m4a"),
-            ("aac", "aac"),
-            ("mp3", "mp3"),
-            ("wav", "wav"),
-            ("ogg", "ogg"),
-            ("amr", "amr"),
-            ("spx", "spx"),
-        ] {
-            assert_eq!(
-                format_for_extension(ext).map(|f| f.name),
-                Some(want),
-                "{ext}"
-            );
-        }
-        for ext in ["webm", "flac", "caf", ""] {
-            assert_eq!(format_for_extension(ext), None, "{ext}");
-        }
-        assert_eq!(format_for_path(Path::new("/x/audio.m4a")), Some(M4A));
-        assert_eq!(format_for_path(Path::new("/x/audio")), None);
+    fn format(ext: &str) -> AudioFormat {
+        AudioFormat::from_extension(ext).unwrap()
     }
 
     #[test]

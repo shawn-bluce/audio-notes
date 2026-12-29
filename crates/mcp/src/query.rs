@@ -4,8 +4,8 @@
 use std::fmt::Write;
 use std::sync::Arc;
 
-use an_core::export::{ExportNote, markdown};
-use an_core::search::{self, SearchDoc};
+use an_core::export::markdown;
+use an_core::search;
 use an_core::textfmt::{clock, date_time_with_weekday, one_line};
 use an_core::{Sentence, TranscriptView};
 use an_store::{DeviceInfo, Recording, Stage, StageView, stage_view};
@@ -124,14 +124,7 @@ pub fn search(recs: &Recordings, p: &SearchParams) -> Answer {
         .map(|r| r.transcript_view().unwrap_or_default())
         .collect();
     let texts: Vec<_> = views.iter().map(TranscriptView::plain_text).collect();
-    let docs = recs.iter().zip(&texts).map(|(r, text)| SearchDoc {
-        id: &r.id,
-        title: &r.meta.title,
-        tags: &r.meta.tags,
-        created_at: r.meta.created_at,
-        summary: r.summary.as_ref().map(|s| &s.summary),
-        transcript: text,
-    });
+    let docs = recs.iter().zip(&texts).map(|(r, t)| r.search_doc(t));
     let hits = search::search(&p.query, docs).map_err(|e| e.to_string())?;
     if hits.is_empty() {
         return Ok(
@@ -181,20 +174,7 @@ pub fn search(recs: &Recordings, p: &SearchParams) -> Answer {
 
 pub fn recording(rec: &Recording) -> Answer {
     let view = rec.transcript_view();
-    let mut out = markdown(&ExportNote {
-        title: &rec.meta.title,
-        recorded_at: rec.created_local().fixed_offset(),
-        duration_ms: rec.meta.duration_ms as i64,
-        source: rec.meta.source,
-        tags: &rec.meta.tags,
-        context: &rec.meta.summary_context,
-        summary: rec
-            .summary
-            .as_ref()
-            .map(|s| (&s.summary, s.model.as_str(), s.template())),
-        done: rec.todos_done(),
-        transcript: None,
-    });
+    let mut out = markdown(&rec.export_note(None));
     let _ = write!(
         out,
         "\n## 状态\n\n- 录音编号：{}\n- 语音识别：{}\n",

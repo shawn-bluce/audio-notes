@@ -13,8 +13,8 @@ use crate::conflict::{FileEntry, list_files};
 use crate::library::{
     CorruptFile, Recording, TranscriptData, read_recording, sort_recordings, unknown_meta,
 };
-use crate::model::{EditsFile, JobFile, LIBRARY_VERSION, LibraryFile};
-use crate::paths::{LibraryPaths, OpenError};
+use crate::model::{EditsFile, JobFile};
+use crate::paths::{LibraryPaths, OpenError, check_version};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReadError {
@@ -121,17 +121,7 @@ impl LibraryReader {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(ReadError::new(&lf, e)),
         };
-        let found = serde_json::from_slice::<LibraryFile>(&bytes)
-            .map_err(|e| OpenError::BadLibraryFile(lf, e.to_string()))?
-            .version;
-        if found > LIBRARY_VERSION {
-            return Err(OpenError::TooNew {
-                found,
-                supported: LIBRARY_VERSION,
-            }
-            .into());
-        }
-        Ok(())
+        Ok(check_version(&lf, &bytes)?)
     }
 
     /// None when the folder is not (yet) a recording, or just went away.

@@ -4,8 +4,9 @@
 use std::path::Path;
 use std::time::Duration;
 
+use an_core::api::{DEFAULT_MODEL, EFFORTS};
 use an_core::{Speakers, SummaryTemplate};
-use an_store::{EFFORTS, Library, Settings, StoreError};
+use an_store::{EditsFile, Library, Settings, StoreError};
 
 use crate::keychain::KeyKind;
 use crate::views::full_title;
@@ -42,8 +43,26 @@ impl AppCore {
         })
     }
 
-    /// Changes the speakers of `id`, unless its transcript was redone since
-    /// `run` (the edit would apply to different speakers).
+    /// Changes the proofreading of `id`, unless its transcript was redone
+    /// since `run`: the edit would apply to other sentences and speakers.
+    fn write_edits(
+        &self,
+        id: &str,
+        run: &str,
+        what: &str,
+        f: impl FnOnce(&mut EditsFile),
+    ) -> AppResult<()> {
+        self.write(what, |lib| {
+            lib.update_edits(id, |e| {
+                if e.transcript_run != run {
+                    return Err("转写已经更新，请重新修改".into());
+                }
+                f(e);
+                Ok(())
+            })
+        })
+    }
+
     fn write_speakers(
         &self,
         id: &str,
@@ -51,16 +70,10 @@ impl AppCore {
         what: &str,
         f: impl FnOnce(&mut Speakers),
     ) -> AppResult<()> {
-        self.write(what, |lib| {
-            lib.update_edits(id, |e| {
-                if e.transcript_run != run {
-                    return Err("转写已经更新，请重试".into());
-                }
-                let mut speakers = e.speakers();
-                f(&mut speakers);
-                e.set_speakers(speakers);
-                Ok(())
-            })
+        self.write_edits(id, run, what, |e| {
+            let mut speakers = e.speakers();
+            f(&mut speakers);
+            e.set_speakers(speakers);
         })
     }
 
@@ -70,15 +83,7 @@ impl AppCore {
         run: &str,
         f: impl FnOnce(&mut an_core::Fixes),
     ) -> AppResult<()> {
-        self.write("修改", |lib| {
-            lib.update_edits(id, |e| {
-                if e.transcript_run != run {
-                    return Err("转写已经更新，请重试".into());
-                }
-                f(&mut e.fixes);
-                Ok(())
-            })
-        })
+        self.write_edits(id, run, "修改", |e| f(&mut e.fixes))
     }
 
     fn write_settings(&self, f: impl FnOnce(&mut Settings)) -> AppResult<()> {
@@ -192,18 +197,12 @@ impl AppCore {
             let text = t.utterances.get(index)?.text.trim();
             Some(an_core::fix::apply(text, &r.edits.fixes))
         });
-        self.write("修改句子", |lib| {
-            lib.update_edits(&id, |e| {
-                if e.transcript_run != run {
-                    return Err("转写已经更新，请重新修改".into());
-                }
-                if original.as_deref() == Some(text.as_str()) {
-                    e.overrides.remove(&index);
-                } else {
-                    e.overrides.insert(index, text);
-                }
-                Ok(())
-            })
+        self.write_edits(&id, &run, "修改句子", |e| {
+            if original.as_deref() == Some(text.as_str()) {
+                e.overrides.remove(&index);
+            } else {
+                e.overrides.insert(index, text);
+            }
         })
     }
 
@@ -399,7 +398,7 @@ impl AppCore {
     /// An empty name restores the default model.
     pub fn set_model(&self, model: String) -> AppResult<()> {
         let model = match model.trim() {
-            "" => an_store::DEFAULT_MODEL,
+            "" => DEFAULT_MODEL,
             m => m,
         };
         if model.chars().count() > 100 || model.chars().any(char::is_control) {

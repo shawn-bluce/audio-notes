@@ -28,8 +28,8 @@ use an_store::{
 use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::rules::{
-    self, HEARTBEAT_EVERY, StageView, stage_view, summary_rules, transcription_rules,
-    utterances_have_text,
+    self, HEARTBEAT_EVERY, NO_ASR_KEY, NO_LLM_KEY, StageView, stage_view, summary_rules,
+    transcription_rules, utterances_have_text,
 };
 use crate::services::Services;
 
@@ -579,7 +579,7 @@ impl Inner {
         let key = self.services.asr_key().is_some();
         let summarize = match summarize {
             Some(_) if self.services.llm_key().is_none() => {
-                return Err("请先在设置里填写 DeepSeek API Key".into());
+                return Err(NO_LLM_KEY.into());
             }
             Some((context, template)) => {
                 let context = validate::summary_context(context).map_err(|e| e.to_string())?;
@@ -651,7 +651,7 @@ impl Inner {
 
     fn queue_transcriptions(&self) -> Result<usize, String> {
         if self.services.asr_key().is_none() {
-            return Err("请先在设置里填写语音识别（豆包）API Key".into());
+            return Err(NO_ASR_KEY.into());
         }
         if self.queue_progress().is_none() {
             self.batch.lock().unwrap().clear();
@@ -883,7 +883,7 @@ impl Inner {
             return Outcome::Fail(msg);
         }
         let Some(key) = self.services.asr_key() else {
-            return Outcome::Fail("请先在设置里填写语音识别（豆包）API Key".into());
+            return Outcome::Fail(NO_ASR_KEY.into());
         };
         // The hotwords as they are now: an edit applies to the next
         // submission, retries included.
@@ -904,7 +904,7 @@ impl Inner {
 
     fn query(&self, step: &Step) -> Outcome {
         let Some(key) = self.services.asr_key() else {
-            return Outcome::Fail("请先在设置里填写语音识别（豆包）API Key".into());
+            return Outcome::Fail(NO_ASR_KEY.into());
         };
         Outcome::Polled(
             self.services
@@ -930,7 +930,7 @@ impl Inner {
             &view,
         );
         let Some(key) = self.services.llm_key() else {
-            return Outcome::Fail("请先在设置里填写 DeepSeek API Key".into());
+            return Outcome::Fail(NO_LLM_KEY.into());
         };
         let settings = self.lib.settings();
         let template = template::resolve(&rec.meta.summary_template, &settings.default_template);

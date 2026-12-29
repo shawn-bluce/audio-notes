@@ -10,6 +10,9 @@ use chrono::{DateTime, TimeDelta, Utc};
 /// How often the holder refreshes `heartbeat_at` while a stage is active.
 pub const HEARTBEAT_EVERY: TimeDelta = TimeDelta::seconds(30);
 
+pub(crate) const NO_ASR_KEY: &str = "请先在设置里填写语音识别（豆包）API Key";
+pub(crate) const NO_LLM_KEY: &str = "请先在设置里填写 DeepSeek API Key";
+
 /// Whether speech recognition may be started (or rerun) on `rec` now.
 /// `asr_key`: a Volcengine key is configured.
 pub fn check_transcription(
@@ -54,7 +57,7 @@ pub(crate) fn transcription_rules(
     now: DateTime<Utc>,
 ) -> Result<(), String> {
     if !asr_key {
-        return Err("请先在设置里填写语音识别（豆包）API Key".into());
+        return Err(NO_ASR_KEY.into());
     }
     match stage_view(&job.transcription, me, now) {
         StageView::Queued { here: true, .. } | StageView::Running { here: true, .. } => {
@@ -84,7 +87,7 @@ pub(crate) fn summary_rules(
     now: DateTime<Utc>,
 ) -> Result<(), String> {
     if !llm_key {
-        return Err("请先在设置里填写 DeepSeek API Key".into());
+        return Err(NO_LLM_KEY.into());
     }
     match stage_view(&job.summary, me, now) {
         StageView::Queued { here: true, .. } | StageView::Running { here: true, .. } => {

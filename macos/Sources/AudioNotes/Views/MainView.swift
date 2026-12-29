@@ -163,11 +163,11 @@ private struct Dialogs: ViewModifier {
     @Environment(AppModel.self) private var app
 
     func body(content: Content) -> some View {
+        @Bindable var app = app
         content
             .alert(
                 app.confirmation?.title ?? "",
-                isPresented: Binding(
-                    get: { app.confirmation != nil }, set: { if !$0 { app.confirmation = nil } }),
+                isPresented: $app.confirmation.isPresent(),
                 presenting: app.confirmation
             ) { question in
                 Button(question.action, role: .destructive) { question.run() }

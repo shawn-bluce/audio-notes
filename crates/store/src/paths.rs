@@ -90,17 +90,7 @@ impl LibraryPaths {
         fs::create_dir_all(self.recordings()).map_err(|e| OpenError::Io(self.recordings(), e))?;
         let lf = self.library_file();
         match fs::read(&lf) {
-            Ok(bytes) => {
-                let parsed: LibraryFile = serde_json::from_slice(&bytes)
-                    .map_err(|e| OpenError::BadLibraryFile(lf.clone(), e.to_string()))?;
-                if parsed.version > LIBRARY_VERSION {
-                    return Err(OpenError::TooNew {
-                        found: parsed.version,
-                        supported: LIBRARY_VERSION,
-                    });
-                }
-                Ok(())
-            }
+            Ok(bytes) => check_version(&lf, &bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => write_json(
                 &lf,
                 &LibraryFile {
@@ -111,6 +101,20 @@ impl LibraryPaths {
             Err(e) => Err(OpenError::Io(lf, e)),
         }
     }
+}
+
+/// Refuses a `library.json` (content `bytes`) of a newer protocol version.
+pub(crate) fn check_version(path: &Path, bytes: &[u8]) -> Result<(), OpenError> {
+    let found = serde_json::from_slice::<LibraryFile>(bytes)
+        .map_err(|e| OpenError::BadLibraryFile(path.to_path_buf(), e.to_string()))?
+        .version;
+    if found > LIBRARY_VERSION {
+        return Err(OpenError::TooNew {
+            found,
+            supported: LIBRARY_VERSION,
+        });
+    }
+    Ok(())
 }
 
 /// Journal directory for in-progress recordings (local only).
