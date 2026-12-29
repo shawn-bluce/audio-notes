@@ -8,15 +8,17 @@ A macOS menu bar app for recording online meetings, transcribing them and writin
 - **Proofreading, search and export.** You can name speakers, mark which one is "我", merge speakers the ASR split in two, restore speakers to the recognized result, step through one speaker's sentences, edit sentences, run a keyword search (⌘K) and export to Markdown.
 - **Sync.** Data is plain files in iCloud Drive, shared across several Macs. There is no server and no database.
 
-The app is pure Rust, with a GPUI + gpui-component interface. The design is in `openspec/changes/macos-audio-notes-app/`, and the development conventions are in `CLAUDE.md`.
+The interface is SwiftUI; everything else (recording, library, pipeline, API clients) is Rust, connected through UniFFI. The design is in `openspec/changes/macos-audio-notes-app/` and `openspec/changes/swiftui-app/`, and the development conventions are in `CLAUDE.md`.
 
 ## Install
 
 Requirements:
 - macOS 14.2 or later, with iCloud Drive turned on.
-- Homebrew Rust 1.96 or later (`brew install rust`). The full Xcode is not needed.
+- Xcode 27 or later, selected with `xcode-select` (the Command Line Tools alone cannot build SwiftUI). No paid developer account is needed.
+- [mise](https://mise.jdx.dev). `mise install` installs the Rust version pinned in `mise.toml`.
 
 ```bash
+mise install   # first time only: Rust
 make cert      # first time only: create the self-signed signing certificate "AudioNotes Dev"
 make install   # build, sign and copy to /Applications/AudioNotes.app
 open /Applications/AudioNotes.app
@@ -55,7 +57,7 @@ Notes:
 | Search | ⌘K. Every term must match. Scoring: title 3, summary 2, transcript 1 |
 | Rename | Click the title, type, and press Enter. A title you set by hand is never overwritten by the AI |
 | Right-click menu | Right-click a recording in the list: 重命名, 开始/重新识别, 生成/重新总结, 删除 |
-| Proofread | Transcript tab → 命名 to name a speaker, 是我 to mark yourself; hover a sentence and click the pencil to edit it (leave it empty to delete). Click a sentence to play from there |
+| Proofread | Transcript tab → a speaker's ⌄ button (or right-click) → 重命名 / 这是我 / 还原; hover a sentence and click the pencil (or right-click it) to edit it (leave it empty to delete). Click a sentence to play from there |
 | Merge speakers | Name a speaker like an existing one (e.g. a second 小明): the app asks whether to merge them into one person. 还原 on a speaker clears its name, "我" and merges; 全部还原 restores every speaker to the recognized result (sentence edits stay) |
 | One speaker's sentences | Click a speaker (chip or the name above a turn): the others fade, the player shows their sentences as marks on the timeline, with 上一句 / 下一句 and "只播放 TA 的话" to skip everyone else |
 | Summarize | Click 生成总结. Pick a template, optionally add a background note (participants, project, terms), and press ⌘↩ to start |
@@ -99,29 +101,38 @@ iCloud Drive/AudioNotes/             shared by all Macs
 
 ```bash
 make test                        # unit + integration tests for every crate
-make lint                        # clippy -D warnings
+make lint                        # clippy -D warnings, swift-format
+make fmt                         # format Rust and Swift
 make dev                         # debug build against target/dev-library (never touches iCloud)
 python3 scripts/seed-dev-library.py   # fill the dev library with 20 sample recordings
 ```
 
-You can script the debug build without clicking, and it writes snapshots of its own window. Build it with the `snapshot` feature (`make dev` does): frames are then rendered offscreen, so snapshots work even when the window is covered or the display is asleep, and need no screen-recording permission. `AN_APPEARANCE=light|dark` overrides the system appearance. Snapshots contain only what GPUI draws: the native traffic-light buttons are not in them, and translucent areas (the sidebar) appear over black instead of the blurred desktop.
+You can script the app without clicking, and it writes pictures of its own window (no screen-recording permission needed; while the display is asleep they are drawn without blur). `AN_APPEARANCE=light|dark` overrides the system appearance.
 
 ```bash
-cargo build -p audio-notes --features snapshot
+scripts/build-app.sh debug
 AUDIO_NOTES_DEV_KEYS=1 AN_APPEARANCE=light AN_SNAPSHOT_DIR=/tmp/snaps AN_SCRIPT="select:0;tab:transcript;snap:t;page:settings;snap:s;quit" scripts/dev-run.sh
 ```
 
-Available steps:
-- `snap:NAME`, `wait:MS`
-- `select:N`, `tab:summary|transcript`, `page:hotwords|settings|recordings`
-- `search:TEXT`, `play`
+Available steps (`macos/Sources/AudioNotes/Dev/DevScript.swift`):
+- `snap:NAME` (also writes `NAME-sheet.png` when a dialog is open), `state` (prints what the app is showing), `wait:MS`
+- `select:N`, `tab:summary|transcript`, `page:hotwords|settings|recordings`, `search:TEXT`, `focussearch`
+- `play`, `playfrom:N`, `seek:MS`
 - `record` (toggles recording), `import:a|b`
-- `click:X,Y`, `rclick:X,Y` (left/right click at window points, e.g. to open the list's context menu), `scroll:X,Y,DY` (negative DY scrolls down)
-- `tag:X`, `rename:X`, `dialog:summary|delete|asr`, `exportmd`
-- `speaker:N` (focus the N-th speaker chip, 1-based), `speakername:N|NAME` (name it as if typed; a duplicate name opens the merge dialog), `speakerstep:next|prev`, `speakeronly:on|off`, `speakerreset:N|all`
+- `tag:X`, `rename:X`, `editsentence:N|TEXT`, `exportmd`, `hotwords:a\nb`, `savehotwords`, `auto:on|off`
+- `dialog:summary|delete|asr`, `press:BUTTON` (in an alert), `key:esc|return|cmd-return`
+- `speaker:N` (focus the N-th speaker, from 1), `speakername:N|NAME` (a duplicate name opens the merge question), `speakerme:N`, `speakerstep:next|prev`, `speakeronly:on|off`, `speakerreset:N|all`
 - `runasr`, `runsummary:TEMPLATE|CONTEXT` (start a stage on the selected recording)
-- `stage-end:ID|selected:summary|transcription|auto|silent|fail` (pretend a stage ended on this Mac, to check notification content and the "being viewed" rule; the dev build only logs notifications), `notify-status`
-- `menubar`, `quit`
+- `click:X,Y`, `rclick:X,Y` (window points from the top left; the first click on an inactive window may only activate it, so run `activate` before)
+- `stage-end:summary|transcript` (pretend a stage ended, to check the "being viewed" rule), `notify-status`
+- `menubar`, `menus`, `bench` (times re-reading and drawing), `open`, `close`, `quit`
+
+In a debug run started from a terminal, macOS attributes the microphone to the terminal app and may ask for permission there. To test recording with the app's own permissions, run the bundle on scratch folders:
+
+```bash
+make bundle
+open -n -g dist/AudioNotes.app --env AUDIO_NOTES_LIBRARY=$PWD/target/dev-library --env AUDIO_NOTES_LOCAL=$PWD/target/dev-local --env AUDIO_NOTES_DEV_KEYS=1
+```
 
 To run the real pipeline inside the debug app with keys from the environment (the Keychain is not touched): `AUDIO_NOTES_DEV_KEYS=1 ASR_API_KEY=… DEEPSEEK_API_KEY=… scripts/dev-run.sh`. Add `AUDIO_NOTES_API_BASE=http://127.0.0.1:9` to click through "start" flows with fake keys and no real calls.
 
@@ -138,26 +149,24 @@ DEEPSEEK_API_KEY=… SUMMARY_TEMPLATE=memo SUMMARY_INPUT=input.txt cargo run -p 
 ## Known limitations (beta)
 
 - **Not notarized; self-signed only.** On another Mac, run `make cert && make install` there. Do not copy the `.app` across.
-- **Menu bar levels are text.** The levels in the menu bar are shown as text bars (`▮▮▮▯▯`).
 - **No dual-channel speaker hint.** Audio is sent to Doubao as a whole. It does not use left = me / right = others to mark "我" automatically.
 - **Conflicting edits.** If two Macs edit the same field of the same recording while offline, the newer one wins.
 - **Interrupted tasks are not taken over.** If a task is interrupted on another Mac for more than 5 minutes, it shows as "已中断". Rerun it by hand on any Mac.
-- **Long transcripts may stutter.** Transcripts of several hours render as one long list. Scrolling may stutter.
 - **Large libraries load slowly.** The library is loaded fully into memory at startup. A few thousand recordings is fine.
 
 ## Verification status
 
-The following have been verified:
-- **Tests and lint:** all automated tests (about 165) pass, and clippy reports no warnings.
-- **Recording:** the full recording path was exercised in the debug build: start, menu bar timer and levels, stop, saving into the library, and the silence warning. Recovery after `kill -9` was also verified.
-- **Library:** importing (including rejection of unsupported formats and of files over 500 MB), playback and seeking, search highlighting, Markdown export, and hotword validation all work.
-- **Real APIs:** Doubao (authentication, inline upload, polling) and DeepSeek (structured summary) were each called once.
-- **iCloud download:** downloading an evicted iCloud placeholder file works.
-- **Signing:** the designated requirement stays the same across rebuilds.
+The following have been verified with the SwiftUI app:
+- **Tests and lint:** all Rust tests pass; clippy and swift-format report nothing.
+- **Interface:** every page, dialog and editing operation was driven by script on a scratch library, in light and dark appearance; also with 3000 recordings and a 5000-sentence transcript.
+- **Recording (bundled app):** start, menu bar timer and levels, a device change while recording, stop and save, quit while recording, and recovery after `kill -9`. The permissions granted to the previous version still applied.
+- **Signing:** the designated requirement is the same as that of the GPUI version.
 
-Still to be checked by hand: see the unchecked items in `openspec/changes/macos-audio-notes-app/tasks.md`. They are:
-- whether the permission prompt stays away after a rebuild;
-- device switching, lid close and sleep;
+Verified earlier, in code that has not changed since: one real call each to Doubao and DeepSeek, and downloading an evicted iCloud file.
+
+Still to be checked by hand: see the unchecked items in `openspec/changes/*/tasks.md`. They are:
+- dragging files into the window, and real notifications (delivery and click-through);
+- lid close and sleep while recording;
 - separating two speakers in a real conversation;
 - two-Mac sync testing;
 - installing on another Mac.

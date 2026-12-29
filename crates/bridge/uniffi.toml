@@ -1,0 +1,5 @@
+[bindings.swift]
+module_name = "AudioNotesCore"
+ffi_module_name = "AudioNotesCoreFFI"
+ffi_module_filename = "AudioNotesCoreFFI"
+experimental_sendable_value_types = true

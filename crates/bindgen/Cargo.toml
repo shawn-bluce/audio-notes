@@ -1,0 +1,11 @@
+[package]
+name = "uniffi-bindgen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Generates the Swift bindings of an-bridge (run by scripts/build-app.sh)"
+publish = false
+
+# Apart from an-bridge so that its command line dependencies stay out of the app.
+[dependencies]
+uniffi = { version = "0.33", features = ["cli"] }

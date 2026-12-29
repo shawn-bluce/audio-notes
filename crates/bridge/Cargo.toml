@@ -1,0 +1,27 @@
+[package]
+name = "an-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The app's logic behind a UniFFI interface, linked into the SwiftUI app in macos/"
+publish = false
+
+[lib]
+name = "an_bridge"
+crate-type = ["staticlib", "lib"]
+
+[dependencies]
+an-core = { path = "../core" }
+an-store = { path = "../store" }
+an-pipeline = { path = "../pipeline" }
+an-recorder = { path = "../recorder" }
+async-channel = { workspace = true }
+chrono = { workspace = true }
+log = { workspace = true, features = ["std"] }
+security-framework = "3"
+thiserror = { workspace = true }
+uniffi = "0.33"
+
+[dev-dependencies]
+serde_json = { workspace = true }
+tempfile = { workspace = true }

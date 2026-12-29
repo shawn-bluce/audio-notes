@@ -4,10 +4,13 @@
 #   make install   copy it to /Applications
 #   make help      list all targets
 
-CARGO         ?= cargo
+# Every recipe runs with the Rust toolchain pinned in mise.toml.
+SHELL         := /bin/bash
+CARGO         ?= . scripts/rust-env.sh && cargo
+SWIFT_FORMAT  := xcrun swift-format
 SIGN_IDENTITY ?= AudioNotes Dev
 VERSION       := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-RELEASE       := target/release/audio-notes
+RELEASE       := target/swift/release/audio-notes
 APP           := dist/AudioNotes.app
 INSTALL_DIR   ?= /Applications
 
@@ -18,8 +21,8 @@ help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | \
 		awk 'BEGIN {FS = ":.*## "}; {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}'
 
-build: ## Build the release binary
-	$(CARGO) build --release -p audio-notes
+build: ## Build the release binary (Rust library, Swift bindings, SwiftUI app)
+	scripts/build-app.sh release
 
 bundle: build ## Build and sign dist/AudioNotes.app (SIGN_IDENTITY="AudioNotes Dev")
 	scripts/bundle.sh $(RELEASE) $(VERSION) "$(SIGN_IDENTITY)"
@@ -36,18 +39,20 @@ uninstall: ## Remove the installed app
 run: bundle ## Build the bundle and open it
 	open "$(APP)"
 
-dev: ## Run the debug binary against a scratch library (no iCloud)
-	AUDIO_NOTES_LIBRARY=$(CURDIR)/target/dev-library AUDIO_NOTES_LOCAL=$(CURDIR)/target/dev-local \
-		RUST_LOG=info $(CARGO) run -p audio-notes --features snapshot
+dev: ## Run the debug build against a scratch library (no iCloud)
+	scripts/build-app.sh debug
+	RUST_LOG=info scripts/dev-run.sh
 
 test: ## Run all unit and integration tests
 	$(CARGO) test --workspace
 
-lint: ## Clippy with warnings as errors
+lint: ## Clippy with warnings as errors, Swift format check
 	$(CARGO) clippy --workspace --all-targets -- -D warnings
+	$(SWIFT_FORMAT) lint --strict --recursive macos/Package.swift macos/Sources
 
 fmt: ## Format the code
 	$(CARGO) fmt --all
+	$(SWIFT_FORMAT) format --in-place --recursive macos/Package.swift macos/Sources
 
 check: lint test ## Lint and test
 
@@ -56,4 +61,4 @@ cert: ## Create the self-signed "AudioNotes Dev" signing certificate
 
 clean: ## Remove build artifacts
 	$(CARGO) clean
-	rm -rf dist
+	rm -rf dist macos/Generated

@@ -1,0 +1,252 @@
+import AudioNotesCore
+import Observation
+
+enum DetailTab: Hashable { case summary, transcript }
+
+/// The selected recording: its content and the state of its view.
+@MainActor @Observable
+final class RecordingModel {
+    let id: String
+    @ObservationIgnored private unowned let app: AppModel
+
+    private(set) var detail: RecordingDetail
+    private(set) var sentences: [SentenceInfo] = []
+    private(set) var speakers: [SpeakerInfo] = []
+
+    private var chosenTab: DetailTab?
+    /// The tab the user picked, or whichever has something to show.
+    var tab: DetailTab {
+        get { chosenTab ?? (detail.summary == nil && detail.transcript != nil ? .transcript : .summary) }
+        set { chosenTab = newValue }
+    }
+
+    // Edits in progress.
+    var titleDraft: String?
+    private(set) var sentenceEdit: SentenceEdit?
+    private(set) var speakerEdit: SpeakerEdit?
+    /// Asks what to do about a name that another speaker already has.
+    var merge: MergeQuestion?
+
+    struct SentenceEdit: Equatable {
+        let index: UInt32
+        let run: String
+        var text: String
+    }
+    struct SpeakerEdit: Equatable {
+        let speaker: String
+        let run: String
+        var text: String
+    }
+    struct MergeQuestion: Equatable {
+        let from: SpeakerInfo
+        let into: SpeakerInfo
+        let name: String
+        let run: String
+    }
+
+    // One speaker's sentences highlighted and stepped through.
+    private(set) var focusedSpeaker: String?
+    /// Play only the focused speaker.
+    var focusOnly = false { didSet { followFocus() } }
+    /// Position of the sentence being played.
+    private(set) var activeSentence: Int?
+    /// Sentence to scroll to; the view resets it.
+    var scrollTarget: UInt32?
+
+    init?(id: String, app: AppModel) {
+        guard let detail = app.core.recording(id: id) else { return nil }
+        self.id = id
+        self.app = app
+        self.detail = detail
+        readTranscript()
+        playerMoved()
+    }
+
+    /// Re-reads the recording; false when it is gone.
+    func reload() -> Bool {
+        guard let new = app.core.recording(id: id) else { return false }
+        detail = new
+        readTranscript()
+        return true
+    }
+
+    private func readTranscript() {
+        let sentences = detail.transcript?.sentences() ?? []
+        let speakers = detail.transcript?.speakers() ?? []
+        if sentences != self.sentences { self.sentences = sentences }
+        if speakers != self.speakers { self.speakers = speakers }
+        // Drop edits that belong to an older transcript.
+        let run = detail.canEdit ? detail.transcript?.runId() : nil
+        if let edit = sentenceEdit, edit.run != run { sentenceEdit = nil }
+        if let edit = speakerEdit, edit.run != run { speakerEdit = nil }
+        if let merge, merge.run != run { self.merge = nil }
+        // The focused speaker may have been merged away.
+        if let focusedSpeaker, !speakers.contains(where: { $0.id == focusedSpeaker }) {
+            self.focusedSpeaker = nil
+        }
+        playerMoved()
+    }
+
+    private var run: String { detail.transcript?.runId() ?? "" }
+
+    // MARK: Title and tags
+
+    func startTitleEdit() { titleDraft = detail.title }
+
+    func saveTitle() {
+        guard let title = titleDraft else { return }
+        titleDraft = nil
+        write { try $0.rename(id: $1, title: title) }
+    }
+
+    func addTag(_ tag: String) {
+        guard !tag.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        write { try $0.addTag(id: $1, tag: tag) }
+    }
+
+    func removeTag(_ tag: String) { write { try $0.removeTag(id: $1, tag: tag) } }
+
+    private func write(_ work: @escaping @Sendable (AppCore, String) throws -> Void) {
+        app.write { [id] in try work($0, id) }
+    }
+
+    // MARK: Sentences
+
+    func editSentence(_ s: SentenceInfo) {
+        sentenceEdit = SentenceEdit(index: s.index, run: run, text: s.text)
+    }
+
+    func cancelSentenceEdit() { sentenceEdit = nil }
+
+    func saveSentence(_ text: String) {
+        guard let edit = sentenceEdit else { return }
+        sentenceEdit = nil
+        write { try $0.setSentence(id: $1, run: edit.run, index: edit.index, text: text) }
+    }
+
+    // MARK: Speakers
+
+    func editSpeaker(_ s: SpeakerInfo) {
+        speakerEdit = SpeakerEdit(speaker: s.id, run: run, text: s.name)
+    }
+
+    func cancelSpeakerEdit() { speakerEdit = nil }
+
+    /// Saves the typed name, or asks when another speaker already has it.
+    func saveSpeakerName(_ text: String) {
+        guard let edit = speakerEdit, let transcript = detail.transcript else { return }
+        speakerEdit = nil
+        do {
+            let check = try transcript.checkName(speaker: edit.speaker, raw: text)
+            if let name = check.name, let other = check.conflict,
+                let this = speakers.first(where: { $0.id == edit.speaker })
+            {
+                merge = MergeQuestion(from: this, into: other, name: name, run: edit.run)
+            } else {
+                setName(edit.speaker, run: edit.run, name: check.name)
+            }
+        } catch {
+            app.show(.error, error.reason)
+        }
+    }
+
+    private func setName(_ speaker: String, run: String, name: String?) {
+        write { try $0.setSpeakerName(id: $1, run: run, speaker: speaker, name: name) }
+    }
+
+    func mergeSpeakers(_ q: MergeQuestion) {
+        if focusedSpeaker == q.from.id { focusedSpeaker = q.into.id }
+        write { try $0.mergeSpeakers(id: $1, run: q.run, from: q.from.id, into: q.into.id) }
+    }
+
+    func keepApart(_ q: MergeQuestion) { setName(q.from.id, run: q.run, name: q.name) }
+
+    func toggleMe(_ speaker: String) {
+        let run = run
+        write { try $0.toggleMe(id: $1, run: run, speaker: speaker) }
+    }
+
+    func resetSpeaker(_ speaker: String) {
+        let run = run
+        write { try $0.resetSpeaker(id: $1, run: run, speaker: speaker) }
+    }
+
+    func askResetSpeakers() {
+        let run = run
+        app.confirmation = Confirmation(
+            title: "把说话人还原成识别结果？",
+            message: "清除所有名字、“我”的标记和合并，说话人恢复成语音识别返回的样子。句子的文字修改会保留。",
+            action: "全部还原"
+        ) { [weak self] in
+            self?.write { try $0.resetAllSpeakers(id: $1, run: run) }
+        }
+    }
+
+    // MARK: Playback
+
+    private var player: Player { app.player }
+
+    /// Playhead in ms, if this recording is loaded in the player.
+    var playhead: UInt64? { player.current == id ? player.positionMs : nil }
+
+    var durationMs: UInt64 {
+        player.current == id && player.durationMs > 0 ? player.durationMs : detail.durationMs
+    }
+
+    func play(from sentence: SentenceInfo) { player.play(id, at: sentence.startMs) }
+
+    /// Called on every player tick.
+    func playerMoved() {
+        let active = playhead.flatMap { detail.transcript?.activeSentence(ms: $0) }.map(Int.init)
+        if active != activeSentence { activeSentence = active }
+        followFocus()
+    }
+
+    func toggleFocus(_ speaker: String) {
+        focusedSpeaker = focusedSpeaker == speaker ? nil : speaker
+    }
+
+    var canStepBack: Bool {
+        guard let focusedSpeaker, let playhead else { return false }
+        return detail.transcript?.previousOf(speaker: focusedSpeaker, ms: playhead) != nil
+    }
+
+    var canStepForward: Bool {
+        guard let focusedSpeaker else { return false }
+        return detail.transcript?.nextOf(speaker: focusedSpeaker, ms: playhead) != nil
+    }
+
+    var focusProgress: SpeakerProgress? {
+        focusedSpeaker.flatMap { detail.transcript?.progressOf(speaker: $0, ms: playhead) }
+    }
+
+    /// Plays the focused speaker's next or previous sentence.
+    func step(forward: Bool) {
+        guard let focusedSpeaker, let transcript = detail.transcript else { return }
+        let position =
+            forward
+            ? transcript.nextOf(speaker: focusedSpeaker, ms: playhead)
+            : playhead.flatMap { transcript.previousOf(speaker: focusedSpeaker, ms: $0) }
+        if let position { jump(to: sentences[Int(position)]) }
+    }
+
+    func jump(to sentence: SentenceInfo) {
+        if tab == .transcript { scrollTarget = sentence.index }
+        play(from: sentence)
+    }
+
+    /// "Only play them": when playback leaves the focused speaker's
+    /// sentences, jump to their next one, or pause after their last.
+    private func followFocus() {
+        guard focusOnly, let focusedSpeaker, player.isPlaying, let playhead,
+            let transcript = detail.transcript,
+            // A little lead, so a seek landing just before the start counts.
+            !transcript.inTurnOf(speaker: focusedSpeaker, ms: playhead, leadMs: 300)
+        else { return }
+        if let next = transcript.nextOf(speaker: focusedSpeaker, ms: playhead) {
+            jump(to: sentences[Int(next)])
+        } else {
+            player.pause()
+        }
+    }
+}
