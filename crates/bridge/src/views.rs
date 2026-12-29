@@ -7,7 +7,7 @@ use an_core::search::{MatchField, SearchDoc, Snippet};
 use an_pipeline::{Pipeline, StageKind, StageView};
 use an_store::{Recording, StageState};
 
-use crate::transcript::{Transcript, view_of};
+use crate::transcript::Transcript;
 use crate::{AppCore, AppError, AppResult};
 
 /// Which system color a status uses.
@@ -584,7 +584,7 @@ fn summary_text(rec: &Recording) -> Option<String> {
 }
 
 fn markdown(rec: &Recording) -> MarkdownFile {
-    let view = view_of(rec);
+    let view = rec.transcript_view();
     let note = an_core::export::ExportNote {
         title: &rec.meta.title,
         recorded_at: rec.created_local().fixed_offset(),
@@ -607,7 +607,11 @@ fn markdown(rec: &Recording) -> MarkdownFile {
 fn search_all(query: &str, recs: &[Arc<Recording>]) -> AppResult<Vec<SearchHit>> {
     let texts: Vec<String> = recs
         .iter()
-        .map(|r| view_of(r).map(|v| v.plain_text()).unwrap_or_default())
+        .map(|r| {
+            r.transcript_view()
+                .map(|v| v.plain_text())
+                .unwrap_or_default()
+        })
         .collect();
     let docs = recs.iter().zip(&texts).map(|(r, t)| SearchDoc {
         id: &r.id,

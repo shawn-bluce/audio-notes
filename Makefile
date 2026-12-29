@@ -11,6 +11,7 @@ SWIFT_FORMAT  := xcrun swift-format
 SIGN_IDENTITY ?= AudioNotes Dev
 VERSION       := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 RELEASE       := target/swift/release/audio-notes
+MCP           := target/release/audionotes-mcp
 APP           := dist/AudioNotes.app
 INSTALL_DIR   ?= /Applications
 
@@ -21,11 +22,11 @@ help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | \
 		awk 'BEGIN {FS = ":.*## "}; {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}'
 
-build: ## Build the release binary (Rust library, Swift bindings, SwiftUI app)
+build: ## Build the release binary (Rust library, Swift bindings, SwiftUI app, MCP server)
 	scripts/build-app.sh release
 
 bundle: build ## Build and sign dist/AudioNotes.app (SIGN_IDENTITY="AudioNotes Dev")
-	scripts/bundle.sh $(RELEASE) $(VERSION) "$(SIGN_IDENTITY)"
+	scripts/bundle.sh $(RELEASE) $(MCP) $(VERSION) "$(SIGN_IDENTITY)"
 
 install: bundle ## Install AudioNotes.app into /Applications
 	@pkill -x audio-notes 2>/dev/null; sleep 1; true

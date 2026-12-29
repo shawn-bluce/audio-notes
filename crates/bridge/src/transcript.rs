@@ -68,20 +68,11 @@ pub struct Transcript {
     view: TranscriptView,
 }
 
-pub(crate) fn view_of(rec: &Recording) -> Option<TranscriptView> {
-    let t = rec.transcript.as_ref()?;
-    Some(TranscriptView::new(
-        &t.utterances,
-        &rec.edits.speakers(),
-        &rec.edits.overrides,
-    ))
-}
-
 impl Transcript {
     pub(crate) fn of(rec: &Recording) -> Option<Arc<Transcript>> {
         Some(Arc::new(Transcript {
             run_id: rec.transcript.as_ref()?.run_id.clone(),
-            view: view_of(rec)?,
+            view: rec.transcript_view()?,
         }))
     }
 

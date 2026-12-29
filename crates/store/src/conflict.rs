@@ -4,6 +4,8 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -39,37 +41,90 @@ fn canonical_for<'a>(name: &str, canonical: &[&'a str]) -> Option<&'a str> {
     None
 }
 
+/// A file in a folder listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FileEntry {
+    pub name: String,
+    pub path: PathBuf,
+    pub modified: SystemTime,
+    pub len: u64,
+    pub inode: u64,
+}
+
+/// The files in `dir` in name order, skipping names that are not UTF-8.
+pub(crate) fn list_files(dir: &Path) -> io::Result<Vec<FileEntry>> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let meta = entry.metadata().ok();
+        files.push(FileEntry {
+            name,
+            path: entry.path(),
+            modified: meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .unwrap_or(SystemTime::UNIX_EPOCH),
+            len: meta.as_ref().map_or(0, |m| m.len()),
+            inode: meta.as_ref().map_or(0, |m| m.ino()),
+        });
+    }
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(files)
+}
+
+/// The copies of each canonical file, the one to keep first: newest by
+/// mtime, on equal mtime the canonical file itself.
+fn copies<'a, 'f>(
+    files: &'f [FileEntry],
+    canonical: &[&'a str],
+) -> HashMap<&'a str, Vec<&'f FileEntry>> {
+    let mut groups: HashMap<&str, Vec<&FileEntry>> = HashMap::new();
+    for f in files {
+        if let Some(c) = canonical_for(&f.name, canonical) {
+            groups.entry(c).or_default().push(f);
+        }
+    }
+    for (c, group) in &mut groups {
+        group.sort_by(|a, b| {
+            b.modified
+                .cmp(&a.modified)
+                .then_with(|| (b.name == *c).cmp(&(a.name == *c)))
+        });
+    }
+    // A numbered file on its own is not a conflict.
+    groups.retain(|c, group| group.len() > 1 || group[0].name == *c);
+    groups
+}
+
+/// The file holding the current content of each canonical name: what
+/// [`resolve_conflicts`] would leave behind, without changing anything.
+pub(crate) fn newest_copies<'a, 'f>(
+    files: &'f [FileEntry],
+    canonical: &[&'a str],
+) -> HashMap<&'a str, &'f FileEntry> {
+    copies(files, canonical)
+        .into_iter()
+        .map(|(c, group)| (c, group[0]))
+        .collect()
+}
+
 /// Resolves conflict copies of the `canonical` file names inside `dir`.
 /// Returns the canonical names that had conflicts.
 pub fn resolve_conflicts(dir: &Path, canonical: &[&str]) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(dir) else {
+    let Ok(files) = list_files(dir) else {
         return Vec::new();
     };
-    let mut groups: HashMap<&str, Vec<(PathBuf, SystemTime)>> = HashMap::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if let Some(c) = canonical_for(name, canonical) {
-            let mtime = entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .unwrap_or(SystemTime::UNIX_EPOCH);
-            groups.entry(c).or_default().push((entry.path(), mtime));
-        }
-    }
     let mut resolved = Vec::new();
-    for (c, mut files) in groups {
-        if files.len() < 2 {
+    for (c, group) in copies(&files, canonical) {
+        if group.len() < 2 {
             continue;
         }
-        // Newest first; on equal mtime prefer the canonical file itself.
         let target = dir.join(c);
-        files.sort_by(|a, b| {
-            b.1.cmp(&a.1)
-                .then_with(|| (b.0 == target).cmp(&(a.0 == target)))
-        });
-        let winner = files[0].0.clone();
-        if winner != target && fs::rename(&winner, &target).is_err() {
+        let winner = &group[0].path;
+        if *winner != target && fs::rename(winner, &target).is_err() {
             log::warn!(
                 "conflict: cannot rename {} -> {}",
                 winner.display(),
@@ -77,9 +132,9 @@ pub fn resolve_conflicts(dir: &Path, canonical: &[&str]) -> Vec<String> {
             );
             continue;
         }
-        for (p, _) in files.iter().skip(1) {
-            if *p != target {
-                let _ = fs::remove_file(p);
+        for f in &group[1..] {
+            if f.path != target {
+                let _ = fs::remove_file(&f.path);
             }
         }
         log::info!("conflict resolved for {} in {}", c, dir.display());

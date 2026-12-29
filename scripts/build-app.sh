@@ -1,6 +1,8 @@
 #!/bin/bash
 # Builds the app: Rust static library -> Swift bindings -> SwiftUI executable.
 #   scripts/build-app.sh [debug|release]
+# A release build also builds the MCP server that ships inside the app
+# (target/release/audionotes-mcp).
 # Prints the path of the executable on the last line.
 set -euo pipefail
 PROFILE="${1:-debug}"
@@ -11,6 +13,7 @@ export MACOSX_DEPLOYMENT_TARGET=14.2
 
 FLAGS=(); [ "$PROFILE" = release ] && FLAGS=(--release)
 cargo build -p an-bridge --lib ${FLAGS[@]+"${FLAGS[@]}"} >&2
+if [ "$PROFILE" = release ]; then cargo build -p an-mcp --release >&2; fi
 export AN_RUST_LIB_DIR="$ROOT/target/$PROFILE"
 LIB="$AN_RUST_LIB_DIR/liban_bridge.a"
 

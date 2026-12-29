@@ -6,9 +6,10 @@ A macOS menu bar app for recording online meetings, transcribing them and writin
 - **Transcription.** Uses Doubao (Volcengine) file transcription, with speaker separation and hotwords.
 - **AI summary.** DeepSeek writes a structured note addressed to you as "你": key points, conclusions, to-dos (yours first) and things worth your attention.
 - **Proofreading, search and export.** You can name speakers, mark which one is "我", merge speakers the ASR split in two, restore speakers to the recognized result, step through one speaker's sentences, edit sentences, run a keyword search (⌘K) and export to Markdown.
+- **AI tools.** A read-only MCP server lets Claude Code and similar tools list, search and read your recordings, summaries and transcripts.
 - **Sync.** Data is plain files in iCloud Drive, shared across several Macs. There is no server and no database.
 
-The interface is SwiftUI; everything else (recording, library, pipeline, API clients) is Rust, connected through UniFFI. The design is in `openspec/changes/macos-audio-notes-app/` and `openspec/changes/swiftui-app/`, and the development conventions are in `CLAUDE.md`.
+The interface is SwiftUI; everything else (recording, library, pipeline, API clients) is Rust, connected through UniFFI. The design is in `openspec/changes/macos-audio-notes-app/`, `openspec/changes/swiftui-app/` and `openspec/changes/mcp-server/`, and the development conventions are in `CLAUDE.md`.
 
 ## Install
 
@@ -82,6 +83,31 @@ The template you pick is remembered on the recording and preselected next time. 
 ### Notifications
 
 When a transcription or summary finishes on this Mac, you get a notification: 识别完成 (or "正在生成 AI 总结" when auto-summarize takes over), 没有识别到说话内容, AI 总结已生成, or the failure reason. Clicking it opens the main window at that recording (the summary, the transcript, or the failed stage). Automatic retries are silent; only the final result is notified. Other Macs that see the result through iCloud stay quiet, and so does this Mac when you are already looking at that recording in the front window.
+
+## Use with AI tools (MCP)
+
+The app contains `audionotes-mcp`, a [Model Context Protocol](https://modelcontextprotocol.io) server that AI tools start over stdio. It reads the library directly, so the app does not have to be running. For Claude Code:
+
+```bash
+claude mcp add --scope user audionotes -- /Applications/AudioNotes.app/Contents/Helpers/audionotes-mcp
+claude mcp remove --scope user audionotes   # to disconnect
+```
+
+For other tools, add a stdio server with that path as the command and no arguments. Then ask things like "上周的预算会定了什么" or "老张说的方案是什么，给我原话".
+
+| Tool | Returns |
+| --- | --- |
+| `list_recordings` | Recordings, newest first: id, title, time, duration, tags, processing status. Filter by date and tag |
+| `search_recordings` | Recordings matching all keywords (same rules as ⌘K), with the matching sentences, their times and speakers |
+| `get_recording` | One recording's facts and its full AI summary |
+| `get_transcript` | The transcript with your proofreading applied, in pages. Filter by speaker and time range |
+
+- **Read-only.** It cannot change the library, start transcriptions or summaries, record, or read the API keys.
+- **Privacy.** What a tool reads is sent to the model behind it. Connect it only to tools you would paste a transcript into.
+- **Permission.** macOS decides access to iCloud Drive by the app that starts the server (your terminal, Claude, …) and may ask once. If access is refused, the tools answer with where to allow it.
+- After `make install`, sessions that are already open keep using the old server until they are restarted.
+
+To try it on a scratch library, add `--env AUDIO_NOTES_LIBRARY=$PWD/target/dev-library` before `--`.
 
 ## Data layout
 
@@ -164,9 +190,12 @@ The following have been verified with the SwiftUI app:
 
 Verified earlier, in code that has not changed since: one real call each to Doubao and DeepSeek, and downloading an evicted iCloud file.
 
+The MCP server is tested by starting the real program and talking to it over stdio, with both the old and the new MCP handshake. A 1.6 GB library (1000 one-hour recordings) takes about 2 s on the first call and well under a second after that.
+
 Still to be checked by hand: see the unchecked items in `openspec/changes/*/tasks.md`. They are:
 - dragging files into the window, and real notifications (delivery and click-through);
 - lid close and sleep while recording;
 - separating two speakers in a real conversation;
 - two-Mac sync testing;
-- installing on another Mac.
+- installing on another Mac;
+- the MCP server on the real iCloud library (macOS access prompt, evicted files).

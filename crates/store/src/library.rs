@@ -9,13 +9,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, SystemTime};
 
-use an_core::Utterance;
+use an_core::{TranscriptView, Utterance};
 use chrono::{DateTime, FixedOffset, Local};
 use serde::Deserialize;
 
 use crate::atomic::{cleanup_temp, copy_atomic, is_temp_name, write_atomic, write_json};
-use crate::conflict::resolve_conflicts;
+use crate::conflict::{FileEntry, list_files, newest_copies, resolve_conflicts};
 use crate::device::DeviceInfo;
+use crate::download::is_dataless;
 use crate::model::*;
 use crate::paths::{LibraryPaths, OpenError};
 
@@ -72,6 +73,15 @@ impl Recording {
     }
     pub fn created_local(&self) -> DateTime<Local> {
         self.meta.created_at.with_timezone(&Local)
+    }
+    /// The transcript as the user sees it, proofreading applied.
+    pub fn transcript_view(&self) -> Option<TranscriptView> {
+        let t = self.transcript.as_ref()?;
+        Some(TranscriptView::new(
+            &t.utterances,
+            &self.edits.speakers(),
+            &self.edits.overrides,
+        ))
     }
 }
 
@@ -170,12 +180,7 @@ impl Library {
     /// All recordings, newest first.
     pub fn list(&self) -> Vec<Arc<Recording>> {
         let mut v: Vec<_> = self.index.read().unwrap().values().cloned().collect();
-        v.sort_by(|a, b| {
-            b.meta
-                .created_at
-                .cmp(&a.meta.created_at)
-                .then_with(|| b.id.cmp(&a.id))
-        });
+        sort_recordings(&mut v);
         v
     }
 
@@ -277,91 +282,18 @@ impl Library {
         }
     }
 
-    /// Loads a folder; None when it is not (yet) a recording.
+    /// Tidies up a folder, then loads it; None when it is not (yet) a
+    /// recording.
     fn load_dir(&self, id: &str) -> Option<Recording> {
         let dir = self.paths.recording(id);
         cleanup_temp(&dir, TEMP_AGE);
         resolve_conflicts(&dir, &RECORDING_FILES);
-        let meta_path = dir.join(META);
-        if !meta_path.exists() {
+        if !dir.join(META).exists() {
             self.maybe_remove_orphan(&dir);
             return None;
         }
-        let mut corrupt = Vec::new();
-        let meta = match read_json::<Meta>(&meta_path) {
-            Ok(Some(m)) => m,
-            Ok(None) => return None,
-            Err(e) => {
-                corrupt.push(CorruptFile {
-                    path: meta_path.clone(),
-                    error: e,
-                });
-                Meta {
-                    title: id.to_string(),
-                    created_at: created_from_id(id),
-                    ..Default::default()
-                }
-            }
-        };
-        let job = read_json::<JobFile>(&dir.join(JOB)).unwrap_or_else(|e| {
-            corrupt.push(CorruptFile {
-                path: dir.join(JOB),
-                error: e,
-            });
-            None
-        });
-        let job = job.unwrap_or_default();
-        let run = &job.transcription.run_id;
-        let transcript = match read_json::<TranscriptData>(&dir.join(TRANSCRIPT)) {
-            Ok(Some(t)) if !run.is_empty() && t.run_id == *run => Some(Arc::new(t)),
-            Ok(_) => None,
-            Err(e) => {
-                corrupt.push(CorruptFile {
-                    path: dir.join(TRANSCRIPT),
-                    error: e,
-                });
-                None
-            }
-        };
-        let edits = match read_json::<EditsFile>(&dir.join(EDITS)) {
-            Ok(Some(e)) if !run.is_empty() && e.transcript_run == *run => e,
-            Ok(_) => EditsFile::default(),
-            Err(e) => {
-                corrupt.push(CorruptFile {
-                    path: dir.join(EDITS),
-                    error: e,
-                });
-                EditsFile::default()
-            }
-        };
-        let summary = match read_json::<SummaryFile>(&dir.join(SUMMARY)) {
-            Ok(Some(s))
-                if !run.is_empty()
-                    && s.transcript_run == *run
-                    && s.run_id == job.summary.run_id =>
-            {
-                Some(Arc::new(s))
-            }
-            Ok(_) => None,
-            Err(e) => {
-                corrupt.push(CorruptFile {
-                    path: dir.join(SUMMARY),
-                    error: e,
-                });
-                None
-            }
-        };
-        Some(Recording {
-            id: id.to_string(),
-            audio: find_audio(&dir),
-            dir,
-            meta,
-            job,
-            transcript,
-            edits,
-            summary,
-            corrupt,
-        })
+        let files = list_files(&dir).ok()?;
+        read_recording(id, &dir, &files)
     }
 
     fn maybe_remove_orphan(&self, dir: &Path) {
@@ -612,6 +544,106 @@ impl Txn {
     }
 }
 
+/// Parses a recording folder without changing anything in it. Of conflict
+/// copies not resolved yet, the one [`resolve_conflicts`] would keep is read.
+/// None when the folder is not (yet) a recording.
+pub(crate) fn read_recording(id: &str, dir: &Path, files: &[FileEntry]) -> Option<Recording> {
+    let current = newest_copies(files, &RECORDING_FILES);
+    let path_of = |name: &str| {
+        current
+            .get(name)
+            .map_or_else(|| dir.join(name), |f| f.path.clone())
+    };
+    let mut corrupt = Vec::new();
+    let meta = match read_json::<Meta>(current.get(META)?.path.as_path()) {
+        Ok(Some(m)) => m,
+        Ok(None) => return None,
+        Err(error) => {
+            corrupt.push(CorruptFile {
+                path: path_of(META),
+                error,
+            });
+            unknown_meta(id)
+        }
+    };
+    let mut job = JobFile::default();
+    match read_json::<JobFile>(&path_of(JOB)) {
+        Ok(j) => job = j.unwrap_or_default(),
+        Err(error) => corrupt.push(CorruptFile {
+            path: path_of(JOB),
+            error,
+        }),
+    }
+    let run = &job.transcription.run_id;
+    let transcript = match read_json::<TranscriptData>(&path_of(TRANSCRIPT)) {
+        Ok(Some(t)) if !run.is_empty() && t.run_id == *run => Some(Arc::new(t)),
+        Ok(_) => None,
+        Err(error) => {
+            corrupt.push(CorruptFile {
+                path: path_of(TRANSCRIPT),
+                error,
+            });
+            None
+        }
+    };
+    let edits = match read_json::<EditsFile>(&path_of(EDITS)) {
+        Ok(Some(e)) if !run.is_empty() && e.transcript_run == *run => e,
+        Ok(_) => EditsFile::default(),
+        Err(error) => {
+            corrupt.push(CorruptFile {
+                path: path_of(EDITS),
+                error,
+            });
+            EditsFile::default()
+        }
+    };
+    let summary = match read_json::<SummaryFile>(&path_of(SUMMARY)) {
+        Ok(Some(s))
+            if !run.is_empty() && s.transcript_run == *run && s.run_id == job.summary.run_id =>
+        {
+            Some(Arc::new(s))
+        }
+        Ok(_) => None,
+        Err(error) => {
+            corrupt.push(CorruptFile {
+                path: path_of(SUMMARY),
+                error,
+            });
+            None
+        }
+    };
+    Some(Recording {
+        id: id.to_string(),
+        audio: find_audio(dir),
+        dir: dir.to_path_buf(),
+        meta,
+        job,
+        transcript,
+        edits,
+        summary,
+        corrupt,
+    })
+}
+
+/// What is known about a recording whose `meta.json` cannot be read.
+pub(crate) fn unknown_meta(id: &str) -> Meta {
+    Meta {
+        title: id.to_string(),
+        created_at: created_from_id(id),
+        ..Default::default()
+    }
+}
+
+/// Newest first.
+pub(crate) fn sort_recordings(v: &mut [Arc<Recording>]) {
+    v.sort_by(|a, b| {
+        b.meta
+            .created_at
+            .cmp(&a.meta.created_at)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+}
+
 /// `Ok(None)` when the file does not exist; `Err(message)` when unreadable
 /// or not valid JSON for `T`.
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, String> {
@@ -620,7 +652,8 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, Str
             .map(Some)
             .map_err(|e| e.to_string()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.to_string()),
+        Err(e) if is_dataless(path) => Err(format!("文件还在 iCloud 上，下载失败：{e}")),
+        Err(e) => Err(format!("无法读取：{e}")),
     }
 }
 

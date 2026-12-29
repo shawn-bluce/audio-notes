@@ -1,6 +1,7 @@
 //! The shared library on iCloud Drive: protocol v1 file formats, atomic
 //! writes, scanning into an in-memory index, conflict-copy resolution, file
-//! watching, on-demand download and import validation.
+//! watching, on-demand download and import validation. [`reader`] reads the
+//! same library without ever changing it.
 
 pub mod atomic;
 pub mod conflict;
@@ -10,6 +11,8 @@ pub mod import;
 pub mod library;
 pub mod model;
 pub mod paths;
+pub mod reader;
+pub mod stage;
 mod watch;
 
 pub use device::DeviceInfo;
@@ -18,3 +21,5 @@ pub use library::{
 };
 pub use model::*;
 pub use paths::{LibraryPaths, OpenError};
+pub use reader::{LibraryReader, ReadError};
+pub use stage::{HEARTBEAT_STALE, StageView, stage_view};
