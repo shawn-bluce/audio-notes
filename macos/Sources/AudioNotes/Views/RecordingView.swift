@@ -8,7 +8,7 @@ struct RecordingView: View {
     @Bindable var model: RecordingModel
 
     var body: some View {
-        VStack(spacing: 0) {
+        Group {
             ScrollViewReader { scroll in
                 ScrollView {
                     // One lazy stack, so that only visible sentences exist.
@@ -45,8 +45,8 @@ struct RecordingView: View {
                     model.scrollTarget = nil
                 }
             }
-            PlayerBar(model: model)
         }
+        .floatingBar(.bottom, height: Metrics.bottomBar, clear: 0.8) { PlayerBar(model: model) }
         .modifier(MergeQuestionAlert(model: model))
     }
 

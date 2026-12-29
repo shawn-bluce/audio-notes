@@ -36,9 +36,14 @@ struct PlayerBar: View {
         }
         .font(.system(size: 13))
         .monospacedDigit()
-        .padding(.horizontal, 28)
+        .padding(.leading, 8)
+        .padding(.trailing, 12)
+        .frame(height: 60)
+        .glass()
+        .frame(maxWidth: Metrics.content + 2 * Metrics.margin)
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity)
         .frame(height: Metrics.bottomBar)
-        .background(Theme.side)
     }
 
     private var playButton: some View {
@@ -65,7 +70,7 @@ struct PlayerBar: View {
         GeometryReader { geometry in
             let width = geometry.size.width
             ZStack(alignment: .leading) {
-                Capsule().fill(Theme.fill2)
+                Capsule().fill(Theme.lift)
                 if let speaker = model.focusedSpeaker { SpeakerMarks(model: model, speaker: speaker) }
                 Capsule().fill(Theme.btn).frame(width: width * fraction)
             }

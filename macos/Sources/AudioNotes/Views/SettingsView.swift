@@ -132,7 +132,7 @@ private struct Card<Content: View>: View {
             VStack(spacing: 0) { content }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 6)
-                .rounded(Theme.fill, 12)
+                .rounded(Theme.fill, 18)
         }
     }
 }
@@ -198,7 +198,7 @@ private struct Choice: View {
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.down").font(.system(size: 10, weight: .medium))
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 14)
             .frame(width: 120, height: 34)
         }
         .menuStyle(.button)
@@ -231,7 +231,7 @@ private struct KeyRow: View {
                     .onExitCommand { draft = nil }
                     .padding(.horizontal, 12)
                     .frame(width: 220, height: 34)
-                    .rounded(Theme.fill2, 8)
+                    .rounded(Theme.fill2, 17)
                 if draft?.isEmpty == false {
                     SmallButton("保存", action: save)
                 } else if isSaved {
@@ -286,7 +286,7 @@ private struct ModelField: View {
             .onChange(of: app.settings.model) { if !isFocused { text = app.settings.model } }
             .padding(.horizontal, isFocused ? 12 : 0)
             .frame(width: 240, height: 34)
-            .rounded(isFocused ? Theme.fill2 : .clear, 8)
+            .rounded(isFocused ? Theme.fill2 : .clear, 17)
             .accessibilityLabel("模型")
     }
 

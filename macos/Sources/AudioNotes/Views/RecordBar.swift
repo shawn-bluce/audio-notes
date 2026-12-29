@@ -37,9 +37,9 @@ struct RecordBar: View {
                 app.show(isOnSettings ? .recordings : .settings)
             }
         }
-        .padding(.leading, 20)
-        .padding(.trailing, 16)
-        .frame(height: Metrics.bottomBar)
+        .padding(.leading, 12)
+        .padding(.trailing, 10)
+        .frame(height: Metrics.recordBar)
     }
 }
 

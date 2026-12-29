@@ -33,11 +33,6 @@ extension View {
     /// Goes on the content of a scroll view.
     func overlayScroller() -> some View { background(OverlayScroller()) }
 
-    /// Fills a popover, including its arrow, with the design's color.
-    func popoverStyle() -> some View {
-        font(.system(size: 14)).foregroundStyle(Theme.fg).background(Theme.fill2.padding(-80))
-    }
-
     func rounded(_ color: Color, _ radius: CGFloat) -> some View {
         background(color, in: .rect(cornerRadius: radius))
     }
@@ -84,7 +79,7 @@ struct QuietButton: ButtonStyle {
     var isOn = false
     var radius: CGFloat = 8
     /// Under the pointer and while on.
-    var highlight = Theme.fill2
+    var highlight = Theme.lift
     @State private var isHovered = false
     @Environment(\.isEnabled) private var isEnabled
 
@@ -99,8 +94,8 @@ struct QuietButton: ButtonStyle {
 
 /// A button with a background of its own.
 struct FilledButton: ButtonStyle {
-    var color = Theme.fill2
-    var radius: CGFloat = 8
+    var color = Theme.lift
+    var radius: CGFloat = 17
     @State private var isHovered = false
     @Environment(\.isEnabled) private var isEnabled
 
@@ -129,7 +124,7 @@ struct IconButton: View {
 
     var body: some View {
         Button(action: action) { IconLabel(symbol: symbol) }
-            .buttonStyle(QuietButton(isOn: isOn))
+            .buttonStyle(QuietButton(isOn: isOn, radius: 17))
             .help(title)
             .accessibilityLabel(title)
     }
@@ -165,7 +160,7 @@ struct TextButton: View {
                 .padding(.horizontal, 12)
                 .frame(height: 34)
         }
-        .buttonStyle(QuietButton())
+        .buttonStyle(QuietButton(radius: 17))
     }
 }
 
@@ -182,7 +177,6 @@ struct PrimaryLabel: View {
     var body: some View {
         Text(title)
             .fontWeight(.semibold)
-            .foregroundStyle(.white)
             .padding(.horizontal, 18)
             .frame(height: height)
     }
@@ -195,6 +189,8 @@ struct Segments<Value: Hashable>: View {
     /// Equal widths, or as wide as the text.
     var width: CGFloat? = 76
     var size: CGFloat = 14
+    @Namespace private var thumb
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 0) {
@@ -207,14 +203,19 @@ struct Segments<Value: Hashable>: View {
                         .padding(.horizontal, width == nil ? 14 : 0)
                         .frame(width: width, height: 30)
                         .contentShape(.rect)
-                        .rounded(item.value == selection ? Theme.fill2 : .clear, 8)
+                        .background {
+                            if item.value == selection {
+                                Capsule().fill(Theme.lift).matchedGeometryEffect(id: 0, in: thumb)
+                            }
+                        }
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(item.value == selection ? .isSelected : [])
             }
         }
         .padding(3)
-        .rounded(Theme.fill, 10)
+        .rounded(Theme.fill, 18)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: selection)
         .fixedSize()
     }
 }

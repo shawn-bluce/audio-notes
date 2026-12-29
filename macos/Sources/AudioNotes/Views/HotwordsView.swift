@@ -35,7 +35,7 @@ private struct WordChips: View {
                 .onExitCommand { app.hotwordQuery = "" }
                 .padding(.horizontal, 16)
                 .frame(height: 44)
-                .rounded(Theme.fill, 10)
+                .rounded(Theme.fill, 22)
             Button {
                 app.addHotwords(app.hotwordQuery)
             } label: {
@@ -45,7 +45,7 @@ private struct WordChips: View {
                     .padding(.horizontal, 22)
                     .frame(height: 44)
             }
-            .buttonStyle(FilledButton(color: lookup.canAdd ? Theme.btn : Theme.fill, radius: 10))
+            .buttonStyle(FilledButton(color: lookup.canAdd ? Theme.btn : Theme.fill, radius: 22))
             .allowsHitTesting(lookup.canAdd)
         }
         .onAppear { isFocused = true }
@@ -57,7 +57,7 @@ private struct WordChips: View {
             } label: {
                 Text("批量编辑").padding(.horizontal, 10).frame(height: 32)
             }
-            .buttonStyle(QuietButton())
+            .buttonStyle(QuietButton(radius: 16))
         }
         .font(.system(size: 13))
         .foregroundStyle(Theme.sub)
@@ -82,7 +82,7 @@ private struct WordChip: View {
             .lineLimit(1)
             .padding(.horizontal, 14)
             .frame(height: 34)
-            .rounded(isExact ? Theme.fill2 : Theme.fill, 9)
+            .rounded(isExact ? Theme.fill2 : Theme.fill, 17)
             .overlay(alignment: .trailing) {
                 if isHovered {
                     Button("删除 \(word)", systemImage: "xmark", action: remove)
@@ -91,7 +91,7 @@ private struct WordChip: View {
                         .font(.system(size: 10, weight: .medium))
                         .frame(width: 30, height: 34)
                         .contentShape(.rect)
-                        .rounded(Theme.fill2, 9)
+                        .rounded(Theme.fill2, 17)
                         .help("删除 \(word)")
                 }
             }
@@ -117,7 +117,7 @@ private struct BulkEditor: View {
                 .padding(.horizontal, 15)
                 .padding(.vertical, 16)
                 .frame(height: 400)
-                .rounded(Theme.fill, 12)
+                .rounded(Theme.fill, 18)
                 .accessibilityLabel("批量编辑热词，一行一个")
             HStack(spacing: 8) {
                 Text(check.error ?? "一行一个，空行和重复的会自动去掉")
@@ -129,14 +129,14 @@ private struct BulkEditor: View {
                 } label: {
                     Text("取消").padding(.horizontal, 18).frame(height: 40)
                 }
-                .buttonStyle(FilledButton(radius: 10))
+                .buttonStyle(FilledButton(radius: 20))
                 .keyboardShortcut(.cancelAction)
                 Button {
                     app.saveHotwords()
                 } label: {
                     PrimaryLabel("保存", height: 40)
                 }
-                .buttonStyle(FilledButton(color: Theme.btn, radius: 10))
+                .buttonStyle(ProminentButton())
                 .keyboardShortcut("s")
                 .disabled(check.error != nil)
             }

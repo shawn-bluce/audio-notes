@@ -2,24 +2,33 @@ import AudioNotesCore
 import SwiftUI
 
 /// The main window: the list on the left; the selected recording or the
-/// settings on the right. Areas differ by background, not by lines.
+/// settings on the right. Everything but the content floats on glass.
 struct MainView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isDropTarget = false
 
     var body: some View {
         HStack(spacing: 0) {
             if app.showsSidebar {
-                Sidebar().frame(width: Metrics.sidebar)
+                Sidebar()
+                    .frame(width: Metrics.sidebar)
+                    .clipShape(.rect(cornerRadius: Metrics.panelRadius))
+                    .glass(.rect(cornerRadius: Metrics.panelRadius))
+                    .padding([.leading, .vertical], Metrics.inset)
+                    .transition(.move(edge: .leading).combined(with: .opacity))
             }
-            VStack(spacing: 0) {
-                TitleRow()
-                if let warning = app.silentWarning { SilentBanner(warning: warning) }
-                content.frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .overlay(alignment: .bottom) { Toasts().padding(.bottom, Metrics.bottomBar + 16) }
-            .background(Theme.bg)
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .floatingBar(.top, height: Metrics.titleBar) {
+                    VStack(spacing: 0) {
+                        TitleRow()
+                        if let warning = app.silentWarning { SilentBanner(warning: warning) }
+                    }
+                }
+                .overlay(alignment: .bottom) { Toasts().padding(.bottom, Metrics.bottomBar + 16) }
         }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: app.showsSidebar)
         .font(.system(size: 14))
         .foregroundStyle(Theme.fg)
         .frame(minWidth: 800, minHeight: 520)
@@ -83,20 +92,31 @@ private struct TitleRow: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 8) {
             if !app.showsSidebar {
-                IconButton("展开列表  ⌃⌘S", "sidebar.left") { app.showsSidebar = true }
-                    .padding(.leading, app.isFullScreen ? 0 : Metrics.trafficLights)
-                if app.recorder == .recording { MiniRecorder().padding(.leading, 8) }
+                GlassGroup {
+                    HStack(spacing: 8) {
+                        IconButton("展开列表  ⌃⌘S", "sidebar.left") { app.showsSidebar = true }
+                            .glass(.circle, interactive: true)
+                        if app.recorder == .recording {
+                            MiniRecorder().padding(.leading, 3).glass()
+                        }
+                    }
+                }
+                .padding(.leading, app.isFullScreen ? 0 : Metrics.trafficLights)
             }
             Spacer(minLength: 0)
             if app.page == .recordings, let recording = app.recording {
-                ShareMenu(id: recording.id)
-                IconButton("在 Finder 中显示", "folder") { app.reveal(recording.detail.folder) }
-                IconButton("删除", "trash") { app.askDelete(recording.id) }
+                HStack(spacing: 2) {
+                    ShareMenu(id: recording.id)
+                    IconButton("在 Finder 中显示", "folder") { app.reveal(recording.detail.folder) }
+                    IconButton("删除", "trash") { app.askDelete(recording.id) }
+                }
+                .padding(.horizontal, 3)
+                .glass(interactive: true)
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 12)
         .frame(height: Metrics.titleBar)
     }
 }
@@ -113,7 +133,7 @@ private struct ShareMenu: View {
             IconLabel(symbol: "square.and.arrow.up")
         }
         .menuStyle(.button)
-        .buttonStyle(QuietButton())
+        .buttonStyle(QuietButton(radius: 17))
         .menuIndicator(.hidden)
         .fixedSize()
         .help("分享")
@@ -180,7 +200,7 @@ private struct SilentBanner: View {
         .padding(.leading, 20)
         .padding(.trailing, 10)
         .padding(.vertical, 10)
-        .rounded(Theme.warn, 12)
+        .rounded(Theme.warn, 18)
         .contentColumn()
         .padding(.bottom, 8)
     }
@@ -201,12 +221,12 @@ private struct Toasts: View {
                     }
                     .buttonStyle(.plain)
                     .fontWeight(.semibold)
+                    .foregroundStyle(Theme.blue)
                     .fixedSize()
                 }
-                .foregroundStyle(Theme.bg)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .rounded(Theme.fg, 10)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 11)
+                .glass(.rect(cornerRadius: 20))
                 .frame(maxWidth: 560)
                 .transition(.opacity)
             }

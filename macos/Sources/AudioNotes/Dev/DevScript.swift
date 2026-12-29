@@ -59,7 +59,8 @@ enum DevScript {
         case "play": if let model { app.player.toggle(model.id) }
         case "speed": app.player.nextRate()
         case "seek": app.player.seek(UInt64(arg) ?? 0)
-        case "playfrom": if let model, let i = Int(arg) { model.play(from: model.sentences[i]) }
+        case "playfrom":
+            if let model, let i = Int(arg), model.sentences.indices.contains(i) { model.play(from: model.sentences[i]) }
         case "tag": model?.addTag(arg)
         case "rename":
             model?.startTitleEdit()
@@ -138,6 +139,14 @@ enum DevScript {
         case "click", "rclick":  // X,Y from the window's top left
             let xy = arg.split(separator: ",").compactMap { Double($0) }
             if xy.count == 2 { await click(xy[0], xy[1], right: step == "rclick") }
+        case "hit":  // X,Y: which views would get a click there, without clicking
+            let xy = arg.split(separator: ",").compactMap { Double($0) }
+            guard xy.count == 2, let window = MainWindow.window, let frame = window.contentView?.superview else {
+                return
+            }
+            let point = NSPoint(x: xy[0], y: window.frame.height - xy[1])
+            let views = sequence(first: frame.hitTest(point)) { $0?.superview }.compactMap { $0 }
+            say("hit \(arg): \(views.prefix(5).map { "\(type(of: $0))".prefix(60) }.joined(separator: " < "))")
         case "key": key(arg)
         case "type":  // Pasted into the field that has the cursor.
             let board = NSPasteboard.withUniqueName()
@@ -185,7 +194,7 @@ enum DevScript {
         let model = app.recording
         say(
             """
-            state library=\(app.libraryState) page=\(app.page) rows=\(app.rows.count) \
+            state key=\(MainWindow.isFrontmost) library=\(app.libraryState) page=\(app.page) rows=\(app.rows.count) \
             recorder=\(app.recorder) window=\(MainWindow.isOpen) policy=\(NSApp.activationPolicy().rawValue) \
             levels=\(app.levels.map { Int($0 * 100) }) sidebar=\(app.showsSidebar) speed=\(app.player.rate) queue=\(app.queue?.text ?? "-") live=\(app.live.map { "\($0.elapsedMs)\($0.paused ? " paused" : "")" } ?? "-") \
             hotwords=\(app.hotwords) fixes=\(model?.detail.fixes.map { "\($0.wrong)>\($0.right)" } ?? []) \

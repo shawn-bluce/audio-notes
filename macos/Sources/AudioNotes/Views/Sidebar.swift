@@ -12,19 +12,21 @@ struct Sidebar: View {
                 IconButton("导入音频  ⌘O", "plus") { app.chooseImports() }
                     .disabled(app.libraryState != .ready)
             }
-            .padding(.trailing, 12)
-            .frame(height: Metrics.titleBar)
+            .padding(.trailing, 8)
+            // The traffic lights are placed for the window, not for the panel.
+            .frame(height: Metrics.titleBar - 2 * Metrics.inset)
             SearchField()
-                .padding(EdgeInsets(top: 4, leading: 12, bottom: 8, trailing: 12))
+                .padding(EdgeInsets(top: 4, leading: 8, bottom: 8, trailing: 8))
             if let tag = app.tagFilter { ActiveTag(tag: tag) }
-            if let result = app.searchResult {
-                SearchResults(result: result)
-            } else {
-                RecordingList()
+            Group {
+                if let result = app.searchResult {
+                    SearchResults(result: result)
+                } else {
+                    RecordingList()
+                }
             }
-            RecordBar()
+            .floatingBar(.bottom, height: Metrics.recordBar, clear: 0.25) { RecordBar() }
         }
-        .background(Theme.side)
     }
 }
 
@@ -52,7 +54,7 @@ private struct SearchField: View {
         }
         .padding(.horizontal, 12)
         .frame(height: 36)
-        .rounded(Theme.fill2, 9)
+        .rounded(Theme.lift, 18)
         .contentShape(.rect)
         .onTapGesture { isFocused = true }
         .onChange(of: app.searchRequests, initial: true) { if app.searchRequests > 0 { isFocused = true } }
@@ -95,7 +97,7 @@ private struct ActiveTag: View {
             Button("显示全部") { app.tagFilter = nil }.buttonStyle(.plain).foregroundStyle(Theme.blue)
         }
         .font(.system(size: 13))
-        .padding(.horizontal, 22)
+        .padding(.horizontal, 18)
         .padding(.vertical, 4)
     }
 }
@@ -126,7 +128,7 @@ private struct RecordingList: View {
                         .contextMenu { RecordingMenu(row: row) }
                     }
                 }
-                .padding(EdgeInsets(top: 0, leading: 12, bottom: 12, trailing: 12))
+                .padding(EdgeInsets(top: 0, leading: 8, bottom: 8, trailing: 8))
                 .overlayScroller()
             }
             .focusable()
@@ -202,7 +204,7 @@ private struct RowButton<Label: View>: View {
                 .padding(.horizontal, 10)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .buttonStyle(QuietButton(isOn: isOn, radius: 9))
+        .buttonStyle(QuietButton(isOn: isOn, radius: 12))
         .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }
@@ -272,7 +274,7 @@ private struct SearchResults: View {
                     }
                 }
             }
-            .padding(EdgeInsets(top: 0, leading: 12, bottom: 12, trailing: 12))
+            .padding(EdgeInsets(top: 0, leading: 8, bottom: 8, trailing: 8))
             .overlayScroller()
         }
     }

@@ -157,6 +157,7 @@ Available steps (`macos/Sources/AudioNotes/Dev/DevScript.swift`):
 - `template:ID`, `next` (the button under the progress), `all`, `stopall` (the queue)
 - `runasr`, `runsummary:TEMPLATE|CONTEXT` (start a stage on the selected recording)
 - `type:TEXT` (pastes into the field that has the cursor, without using the clipboard)
+- `hit:X,Y` (which views are at a point, without clicking)
 - `click:X,Y`, `rclick:X,Y` (window points from the top left; the first click on an inactive window may only activate it, so run `activate` before)
 - `stage-end:summary|transcript` (pretend a stage ended, to check the "being viewed" rule), `notify-status`
 - `menubar`, `menus`, `bench` (times re-reading and drawing), `open`, `close`, `quit`

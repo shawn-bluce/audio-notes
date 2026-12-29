@@ -89,7 +89,7 @@ private struct SpeakerEditor: View {
             .onExitCommand { model.cancelSpeakerEdit() }
             .padding(.horizontal, 10)
             .frame(height: 34)
-            .rounded(Theme.bg, 7)
+            .rounded(Theme.lift, 10)
             item(speaker.isMe ? "这是我（已标记）" : "标记为我") { model.toggleMe(speaker.id) }
             if speaker.marked { item("还原成识别结果") { model.resetSpeaker(speaker.id) } }
             Text(speaker.merged > 0 ? "已合并 \(speaker.merged) 位说话人" : "改成同名就会合并")
@@ -109,7 +109,7 @@ private struct SpeakerEditor: View {
         } label: {
             Text(title).padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
         }
-        .buttonStyle(QuietButton(radius: 7, highlight: Theme.fill))
+        .buttonStyle(QuietButton(radius: 10))
     }
 }
 
@@ -177,7 +177,7 @@ private struct SentenceRow: View {
             }
             .padding(.vertical, 4)
             .padding(.trailing, 8)
-            .rounded(isActive ? Theme.fill : .clear, 8)
+            .rounded(isActive ? Theme.fill : .clear, 12)
             .onHover { isHovered = $0 }
         }
         .contextMenu {

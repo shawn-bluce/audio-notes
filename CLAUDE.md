@@ -165,7 +165,8 @@ through "start" flows without billed calls);
   right after "starting", sample it (`sample <pid>`) and look for `keychain::KeyStore::load`. Kill
   only the PID you launched, and tell the user a Keychain prompt may still be on screen (deny it).
 - Seed audio is silent, so `play` steps make no sound. Scripted clicks use window points: set `size:` first,
-  the window remembers its last size.
+  the window remembers its last size. Clicks need the window in front (`activate`), so they fail while the user
+  works on the same Mac: check `key=` in `state` before suspecting the app. Everything else runs in the background.
 - Permission check while recording: the mic channel all-zero for 5 s (recorder `Silent`) means
   no Microphone permission. A silent system channel is normal, so `probe_system_audio`
   plays a quiet start chime (`bridge/src/probe.rs`, via `afplay`) and warns only if
@@ -183,7 +184,10 @@ through "start" flows without billed calls);
 - UI text is Simplified Chinese only; follow the system light/dark appearance.
 - Look: the user's own design (openspec `ui-redesign`). All colors are in `Views/Theme.swift` as dark/light
   pairs, never elsewhere; buttons, segments, switches and fields are in `Views/Style.swift`; icons are SF
-  Symbols. Areas differ by background: no divider lines, no borders. Menus, alerts and popovers are the system's.
+  Symbols. No divider lines, no borders. Menus, alerts and popovers are the system's.
+- Liquid Glass (`Views/Glass.swift`, solid colors before macOS 26) is only for what floats over the content:
+  sidebar panel, title buttons, player, messages, the one prominent button. Content stays solid. Never glass on
+  glass: controls on it use `Theme.lift`. Content scrolls under a `floatingBar` and is faded by a mask there.
 - The window has an empty `NSToolbar` only to get a 52 pt title bar; the buttons there are SwiftUI views.
 - Scroll views get `overlayScroller()` on their content, or an always-visible bar shifts the columns.
 - `RichText` uses an `NSTextView` only for text with a misheard word (wavy line, tooltip, click). Its line

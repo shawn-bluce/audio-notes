@@ -72,7 +72,7 @@ struct ProgressPage: View {
         } label: {
             PrimaryLabel(progress.button)
         }
-        .buttonStyle(FilledButton(color: Theme.btn, radius: 9))
+        .buttonStyle(ProminentButton())
         .disabled(!progress.buttonEnabled)
         .fixedSize()
     }
@@ -174,7 +174,7 @@ struct ContextField: View {
             .scrollContentBackground(.hidden)
             .scrollIndicators(.never)
             .padding(8)
-            .rounded(Theme.bg, 8)
+            .rounded(Theme.lift, 12)
             .overlay(alignment: .topLeading) {
                 if text.isEmpty {
                     Text("例如：产品周会，讨论鲲穹项目的 Q4 预算。参与者：老张（产品）、小李（研发）")
@@ -215,7 +215,7 @@ struct SummaryOptions: View {
                 Text("现在的总结会被替换").font(.system(size: 13)).foregroundStyle(Theme.sub)
                 Spacer()
                 Button(action: submit) { PrimaryLabel("重新总结") }
-                    .buttonStyle(FilledButton(color: Theme.btn, radius: 9))
+                    .buttonStyle(ProminentButton())
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(isStarting)
             }

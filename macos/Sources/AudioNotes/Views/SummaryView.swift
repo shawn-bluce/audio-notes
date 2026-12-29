@@ -38,7 +38,7 @@ struct SummaryView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 20)
         .padding(.vertical, 16)
-        .rounded(Theme.warn, 12)
+        .rounded(Theme.warn, 18)
     }
 
     @ViewBuilder private func todos(_ title: String, _ items: [ActionInfo]) -> some View {
