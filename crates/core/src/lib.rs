@@ -7,13 +7,18 @@
 //!   Chinese error messages.
 //! - [`transcript`]: [`TranscriptView`], the effective transcript (user
 //!   corrections applied, speakers numbered and labelled).
+//! - [`fix`]: finding and replacing hotwords the ASR wrote with the wrong
+//!   characters.
+//! - [`day`]: dates relative to today, for lists.
 //! - [`textfmt`]: dates with weekdays, `m:ss` clocks, one-line fields.
 //! - [`search`]: keyword search with highlighted snippets.
 //! - [`export`]: Markdown export and its default file name.
 //! - [`summary_input`]: the text sent to the LLM for summarization.
 //! - [`template`]: AI summary scenario templates (ids, names, section labels).
 
+pub mod day;
 pub mod export;
+pub mod fix;
 pub mod model;
 pub mod search;
 pub mod summary_input;
@@ -23,6 +28,7 @@ pub mod textfmt;
 pub mod transcript;
 pub mod validate;
 
+pub use fix::{Fixes, Suggester};
 pub use model::*;
 pub use template::{SectionLabels, SummaryTemplate};
 pub use transcript::{Sentence, TranscriptView};

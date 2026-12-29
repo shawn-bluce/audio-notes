@@ -13,6 +13,8 @@ final class Player {
     /// The recording whose audio is being fetched (maybe from iCloud).
     private(set) var loading: String?
     private(set) var failure: (id: String, reason: String)?
+    /// Playback speed, for every recording.
+    private(set) var rate: Float = 1
 
     @ObservationIgnored private let core: AppCore
     @ObservationIgnored private var audio: AVAudioPlayer?
@@ -39,6 +41,12 @@ final class Player {
         } else {
             load(id, at: ms)
         }
+    }
+
+    /// 1× → 1.5× → 2× → 1×
+    func nextRate() {
+        rate = rate == 1 ? 1.5 : rate == 1.5 ? 2 : 1
+        audio?.rate = rate
     }
 
     func pause() {
@@ -83,6 +91,7 @@ final class Player {
             loading = nil
             switch result {
             case .success(let player):
+                player.enableRate = true
                 audio = player
                 current = id
                 if let ms { player.currentTime = min(Double(ms) / 1000, player.duration) }
@@ -96,6 +105,7 @@ final class Player {
 
     private func resume() {
         audio?.play()
+        audio?.rate = rate
         guard timer == nil else { return }
         let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.sync() }

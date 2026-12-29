@@ -192,6 +192,7 @@ pub fn recording(rec: &Recording) -> Answer {
             .summary
             .as_ref()
             .map(|s| (&s.summary, s.model.as_str(), s.template())),
+        done: rec.todos_done(),
         transcript: None,
     });
     let _ = write!(

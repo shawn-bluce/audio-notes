@@ -61,6 +61,7 @@ impl Session {
             rate: capture.sample_rate,
             diag: capture.diag.clone(),
             closed: closed.clone(),
+            after_pause: false,
         };
         Ok(Self {
             mic_rate: mic.nominal_rate(),
@@ -161,6 +162,10 @@ pub struct Supervisor {
     retry_warned: bool,
     /// While set, a replacement session only counts as recovered once its first buffer arrives.
     reconnecting: bool,
+    /// The user paused: no session until they continue.
+    paused: bool,
+    /// Continuing after a pause, until audio arrives again.
+    resuming: bool,
     /// Devices of the last session that actually delivered audio.
     mic_name: String,
     out_name: String,
@@ -195,6 +200,8 @@ impl Supervisor {
             next_retry: Instant::now(),
             retry_warned: false,
             reconnecting: false,
+            paused: false,
+            resuming: false,
         })
     }
 
@@ -207,6 +214,20 @@ impl Supervisor {
             Some(s) => s.start(&self.tx),
             None => Ok(()),
         }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Tears the capture down, or lets `poll` build a new one.
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+        self.session = None;
+        self.reconnecting = false;
+        self.resuming = !paused;
+        self.next_retry = Instant::now();
+        self.retry_warned = false;
     }
 
     /// The current session has delivered audio.
@@ -235,7 +256,16 @@ impl Supervisor {
 
     /// Check the devices and rebuild the session if needed. Call every control tick.
     pub fn poll(&mut self) {
+        if self.paused {
+            return;
+        }
         let now = Instant::now();
+        if self.resuming
+            && let Some(s) = self.session.as_ref().filter(|s| s.callbacks() > 0)
+        {
+            (self.mic_name, self.out_name) = (s.mic.name.clone(), s.output.name.clone());
+            self.resuming = false;
+        }
         if self.reconnecting
             && let Some(s) = self.session.as_ref().filter(|s| s.callbacks() > 0)
         {
@@ -281,8 +311,13 @@ impl Supervisor {
             None if now >= self.next_retry => {
                 // Opening uses the current defaults, so pending notifications are covered.
                 self.debounce_until = None;
-                let opened = Session::open(&self.dropped, &self.events)
-                    .and_then(|mut s| s.start(&self.tx).map(|_| s));
+                let after_pause = self.resuming;
+                let opened = Session::open(&self.dropped, &self.events).and_then(|mut s| {
+                    if let Some(feed) = &mut s.feed {
+                        feed.after_pause = after_pause;
+                    }
+                    s.start(&self.tx).map(|_| s)
+                });
                 match opened {
                     Ok(s) => self.session = Some(s),
                     Err(e) => {

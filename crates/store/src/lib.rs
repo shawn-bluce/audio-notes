@@ -18,6 +18,7 @@ mod watch;
 pub use device::DeviceInfo;
 pub use library::{
     CorruptFile, Library, LibraryEvent, Recording, StoreError, StoreResult, TranscriptData, Txn,
+    time_title,
 };
 pub use model::*;
 pub use paths::{LibraryPaths, OpenError};

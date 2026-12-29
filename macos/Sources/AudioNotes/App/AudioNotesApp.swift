@@ -14,8 +14,8 @@ struct AudioNotesApp: App {
                 .environment(app.player)
                 .environment(app.notifier)
         }
-        .defaultSize(width: 1120, height: 740)
-        .windowToolbarStyle(.unified(showsTitle: false))
+        .defaultSize(width: 1200, height: 800)
+        .windowStyle(.hiddenTitleBar)
         .commands { AppCommands(app: app) }
     }
 }
@@ -46,21 +46,8 @@ enum MainWindow {
     }
 
     static func focusSearch() {
-        open(.recordings)
-        // The field exists only once the window is laid out.
-        DispatchQueue.main.async {
-            MainActor.assumeIsolated {
-                guard let window, let field = searchField(in: window.contentView?.superview) else { return }
-                window.makeFirstResponder(field)
-            }
-        }
-    }
-
-    private static func searchField(in view: NSView?) -> NSSearchField? {
-        guard let view else { return nil }
-        if let field = view as? NSSearchField { return field }
-        for v in view.subviews { if let found = searchField(in: v) { return found } }
-        return nil
+        open()
+        AppModel.shared.focusSearch()
     }
 }
 
@@ -75,22 +62,23 @@ private struct AppCommands: Commands {
             Button("热词…") { MainWindow.open(.hotwords) }
         }
         CommandGroup(replacing: .newItem) {
-            Button(app.recorder == .idle ? "开始录音" : "停止录音") { app.toggleRecording() }
+            Button(app.recorder == .idle ? "开始录音" : "结束录音") { app.toggleRecording() }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
                 .disabled(app.recorder == .stopping)
+            Button(app.live?.paused == true ? "继续录音" : "暂停录音") { app.togglePause() }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(app.recorder != .recording)
             Button("导入音频…") { app.chooseImports() }
                 .keyboardShortcut("o")
                 .disabled(app.libraryState != .ready)
         }
-        CommandGroup(before: .saveItem) {
-            Button("保存热词") { app.hotwordsEditor.save(in: app) }
-                .keyboardShortcut("s")
-                .disabled(app.page != .hotwords || !app.hotwordsEditor.isDirty)
-        }
         CommandGroup(after: .textEditing) {
             Button("搜索录音") { MainWindow.focusSearch() }.keyboardShortcut("k")
         }
-        SidebarCommands()
+        CommandGroup(replacing: .sidebar) {
+            Button(app.showsSidebar ? "收起列表" : "展开列表") { app.showsSidebar.toggle() }
+                .keyboardShortcut("s", modifiers: [.command, .control])
+        }
         CommandGroup(replacing: .help) {}
     }
 }
@@ -107,6 +95,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self, selector: #selector(windowWillClose), name: NSWindow.willCloseNotification, object: nil)
         NotificationCenter.default.addObserver(
             self, selector: #selector(sheetWillOpen), name: NSWindow.willBeginSheetNotification, object: nil)
+        for (name, isFullScreen) in [
+            (NSWindow.didEnterFullScreenNotification, true), (NSWindow.willExitFullScreenNotification, false),
+        ] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { AppModel.shared.isFullScreen = isFullScreen }
+            }
+        }
         app.start()
         MainWindow.open()
         DevScript.start(menuBar: menuBar!)
@@ -152,9 +147,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func confirmQuit() -> Bool {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
-        alert.messageText = "正在录音，要停止并退出吗？"
+        alert.messageText = "正在录音，要结束并退出吗？"
         alert.informativeText = "录音会先保存进资料库，然后 AudioNotes 退出。"
-        alert.addButton(withTitle: "停止录音并退出")
+        alert.addButton(withTitle: "结束录音并退出")
         alert.addButton(withTitle: "取消")
         return alert.runModal() == .alertFirstButtonReturn
     }

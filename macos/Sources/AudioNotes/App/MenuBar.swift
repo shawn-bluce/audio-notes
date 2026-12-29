@@ -9,6 +9,7 @@ import SwiftUI
 final class MenuBar: NSObject, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let record = NSMenuItem()
+    private let pause = NSMenuItem()
     private let levels = NSMenuItem()
     private let app: AppModel
 
@@ -19,6 +20,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
         menu.autoenablesItems = false
         configure(record, "开始录音", #selector(toggleRecording))
         menu.addItem(record)
+        menu.addItem(configure(pause, "暂停录音", #selector(togglePause)))
         let view = NSHostingView(rootView: MenuLevels(app: app))
         view.frame.size = view.fittingSize
         levels.view = view
@@ -48,20 +50,23 @@ final class MenuBar: NSObject, NSMenuDelegate {
     /// Updates the item now and again whenever something it read changes.
     private func observe() {
         withObservationTracking {
-            update(app.recorder, seconds: (app.live?.elapsedMs ?? 0) / 1000)
+            update(
+                app.recorder, seconds: (app.live?.elapsedMs ?? 0) / 1000, isPaused: app.live?.paused ?? false)
         } onChange: { [weak self] in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.observe() } }
         }
     }
 
-    private func update(_ state: RecorderState, seconds: UInt64) {
+    private func update(_ state: RecorderState, seconds: UInt64, isPaused: Bool) {
         // Shown as recording from the click on, at 00:00.
         let on = state == .starting || state == .recording
-        record.title = on ? "停止录音" : state == .stopping ? "正在保存…" : "开始录音"
+        record.title = on ? "结束录音" : state == .stopping ? "正在保存…" : "开始录音"
         record.isEnabled = state != .stopping
         levels.isHidden = !on
+        pause.isHidden = state != .recording
+        pause.title = isPaused ? "继续录音" : "暂停录音"
         guard let button = item.button else { return }
-        let title = on ? "● " + Self.clock(seconds) : ""
+        let title = on ? (isPaused ? "❙❙ " : "● ") + Self.clock(seconds) : ""
         if button.title != title {
             button.title = title
             button.font = .monospacedDigitSystemFont(ofSize: 0, weight: .regular)
@@ -81,10 +86,11 @@ final class MenuBar: NSObject, NSMenuDelegate {
 
     /// For self-tests.
     var summary: String {
-        "title=\(item.button?.title ?? "-") image=\(item.button?.image != nil) record=\(record.title) levels=\(!levels.isHidden)"
+        "title=\(item.button?.title ?? "-") image=\(item.button?.image != nil) record=\(record.title) levels=\(!levels.isHidden) pause=\(pause.isHidden ? "-" : pause.title)"
     }
 
     @objc private func toggleRecording() { app.toggleRecording() }
+    @objc private func togglePause() { app.togglePause() }
     @objc private func openMain() { MainWindow.open() }
     @objc private func openHotwords() { MainWindow.open(.hotwords) }
     @objc private func openSettings() { MainWindow.open(.settings) }
@@ -110,5 +116,22 @@ private struct MenuLevels: View {
         .foregroundStyle(.secondary)
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
+    }
+}
+
+/// An input level between 0 and 1.
+private struct LevelMeter: View {
+    let level: Float
+    let width: CGFloat
+
+    var body: some View {
+        Capsule()
+            .fill(.quaternary)
+            .overlay(alignment: .leading) {
+                Capsule()
+                    .fill(level > 0.02 ? AnyShapeStyle(.green) : AnyShapeStyle(.tertiary))
+                    .frame(width: width * CGFloat(min(max(level, 0), 1)))
+            }
+            .frame(width: width, height: 4)
     }
 }

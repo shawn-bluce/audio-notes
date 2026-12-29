@@ -48,13 +48,16 @@ enum DevScript {
         case "focussearch":
             MainWindow.focusSearch()
             try? await Task.sleep(for: .milliseconds(200))
-            let editor = MainWindow.window?.firstResponder as? NSTextView
-            say("focussearch \(editor?.delegate is NSSearchField)")
+            say("focussearch \(app.isSearching)")
         case "page": app.show(arg == "hotwords" ? .hotwords : arg == "settings" ? .settings : .recordings)
         case "tab": model?.tab = arg == "transcript" ? .transcript : .summary
         case "record": app.toggleRecording()
+        case "pause": app.togglePause()
+        case "sidebar": app.showsSidebar = on
+        case "filter": app.tagFilter = arg.isEmpty ? nil : arg
         case "import": app.importFiles(arg.split(separator: "|").map { URL(filePath: String($0)) })
         case "play": if let model { app.player.toggle(model.id) }
+        case "speed": app.player.nextRate()
         case "seek": app.player.seek(UInt64(arg) ?? 0)
         case "playfrom": if let model, let i = Int(arg) { model.play(from: model.sentences[i]) }
         case "tag": model?.addTag(arg)
@@ -66,13 +69,19 @@ enum DevScript {
             guard let model else { return }
             let parts = arg.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
             model.editSentence(model.sentences[Int(parts[0]) ?? 0])
-            if parts.count > 1 { model.saveSentence(parts[1]) }
+            if parts.count > 1 {
+                model.sentenceEdit?.text = parts[1]
+                model.saveSentence()
+            }
         case "speaker": if let s = speaker(arg) { model?.toggleFocus(s.id) }
         case "speakername":  // N|NAME, or N to leave the editor open
             let parts = arg.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
             guard let model, let s = speaker(parts[0]) else { return }
             model.editSpeaker(s)
-            if parts.count > 1 { model.saveSpeakerName(parts[1]) }
+            if parts.count > 1 {
+                model.speakerEdit?.text = parts[1]
+                model.saveSpeakerName()
+            }
         case "speakerme": if let s = speaker(arg) { model?.toggleMe(s.id) }
         case "speakerstep": model?.step(forward: arg != "prev")
         case "speakeronly": model?.focusOnly = on
@@ -86,8 +95,31 @@ enum DevScript {
             default: app.transcribe(id)
             }
         case "press": press(arg)
-        case "hotwords": app.hotwordsEditor.text = arg.replacing("\\n", with: "\n")
-        case "savehotwords": app.hotwordsEditor.save(in: app)
+        case "hotwordquery": app.hotwordQuery = arg
+        case "addhotwords": app.addHotwords(arg.replacing("\\n", with: "\n"))
+        case "removehotword": app.removeHotword(arg)
+        case "bulk":  // TEXT, or nothing to open the editor
+            app.editHotwords()
+            if !arg.isEmpty {
+                app.hotwordsText = arg.replacing("\\n", with: "\n")
+                app.saveHotwords()
+            }
+        case "fix":  // WRONG|RIGHT
+            let parts = arg.split(separator: "|").map(String.init)
+            if parts.count == 2 { model?.fixWord(parts[0], parts[1]) }
+        case "todo":
+            if let i = Int(arg), let todos = model?.detail.summary?.mine, i < todos.count {
+                model?.toggleTodo(todos[i])
+            }
+        case "undo":  // What the message at the bottom offers.
+            if let notice = app.notices.last {
+                app.dismiss(notice)
+                notice.action?.run()
+            }
+        case "template": model?.template = arg
+        case "next": if let model { app.runNext(model) }
+        case "all": app.recognizeAll()
+        case "stopall": app.stopQueue()
         case "auto":
             app.setting(\.autoTranscribe) { try $0.setAutoTranscribe(on: $1) }.wrappedValue = on
         case "exportmd":
@@ -101,12 +133,17 @@ enum DevScript {
         case "runsummary":  // TEMPLATE|CONTEXT
             guard let id = model?.id else { return }
             let parts = arg.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
-            let dialog = SummaryDialog(id: id, context: parts.dropFirst().first ?? "", template: parts[0])
-            say("runsummary \(await app.summarize(dialog) ?? "ok")")
+            let error = await app.summarize(id, context: parts.dropFirst().first ?? "", template: parts[0])
+            say("runsummary \(error ?? "ok")")
         case "click", "rclick":  // X,Y from the window's top left
             let xy = arg.split(separator: ",").compactMap { Double($0) }
             if xy.count == 2 { await click(xy[0], xy[1], right: step == "rclick") }
         case "key": key(arg)
+        case "type":  // Pasted into the field that has the cursor.
+            let board = NSPasteboard.withUniqueName()
+            board.setString(arg.replacing("\\n", with: "\n"), forType: .string)
+            (MainWindow.window?.firstResponder as? NSTextView)?.readSelection(from: board)
+            board.releaseGlobally()
         case "stage-end": stageEnd(arg)
         case "notify-status": say("notify-status \(app.notifier.status)")
         case "menubar": say("menubar \(menuBar.summary)")
@@ -118,6 +155,15 @@ enum DevScript {
         case "bench": bench()
         case "activate": NSApp.activate(ignoringOtherApps: true)
         case "open": MainWindow.open()
+        case "size":  // WIDTH,HEIGHT
+            let size = arg.split(separator: ",").compactMap { Double($0) }
+            if size.count == 2 { MainWindow.window?.setContentSize(NSSize(width: size[0], height: size[1])) }
+        case "fullscreen":
+            MainWindow.window?.toggleFullScreen(nil)
+            try? await Task.sleep(for: .seconds(3))
+            say(
+                "fullscreen \(app.isFullScreen) behavior=\(MainWindow.window?.collectionBehavior.rawValue ?? 0) active=\(NSApp.isActive) key=\(MainWindow.window?.isKeyWindow ?? false) \(MainWindow.window?.frame ?? .zero)"
+            )
         case "close": MainWindow.window?.performClose(nil)
         case "quit":
             // Like a menu click: outside of the main queue, which the alert's
@@ -141,6 +187,9 @@ enum DevScript {
             """
             state library=\(app.libraryState) page=\(app.page) rows=\(app.rows.count) \
             recorder=\(app.recorder) window=\(MainWindow.isOpen) policy=\(NSApp.activationPolicy().rawValue) \
+            levels=\(app.levels.map { Int($0 * 100) }) sidebar=\(app.showsSidebar) speed=\(app.player.rate) queue=\(app.queue?.text ?? "-") live=\(app.live.map { "\($0.elapsedMs)\($0.paused ? " paused" : "")" } ?? "-") \
+            hotwords=\(app.hotwords) fixes=\(model?.detail.fixes.map { "\($0.wrong)>\($0.right)" } ?? []) \
+            steps=\(model?.detail.progress.steps.map(\.state) ?? []) done=\(model?.detail.summary?.mine.map(\.done) ?? []) \
             notices=\(app.notices.map(\.text)) results=\((try? app.searchResult?.get().count) ?? -1) \
             selected=\(model?.detail.title ?? "-") tab=\(model.map { "\($0.tab)" } ?? "-") \
             speakers=\(model?.speakers.map(\.label) ?? []) focus=\(model?.focusedSpeaker ?? "-") \
@@ -208,10 +257,13 @@ enum DevScript {
         button.performClick(nil)
     }
 
-    /// esc, return or cmd-return, sent to the front window.
+    /// esc, space, up, down, return or cmd-return, sent to the front window.
     private static func key(_ name: String) {
         guard let window = front else { return }
-        let (code, text): (UInt16, String) = name == "esc" ? (53, "\u{1b}") : (36, "\r")
+        let keys: [String: (UInt16, String)] = [
+            "esc": (53, "\u{1b}"), "space": (49, " "), "down": (125, "\u{F701}"), "up": (126, "\u{F700}"),
+        ]
+        let (code, text) = keys[name] ?? (36, "\r")
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             let event = NSEvent.keyEvent(
                 with: type, location: .zero, modifierFlags: name.hasPrefix("cmd") ? .command : [],
@@ -235,9 +287,13 @@ enum DevScript {
         }
     }
 
-    /// Writes NAME.png, and NAME-sheet.png if a sheet or alert is open.
+    /// Writes NAME.png, and NAME-sheet.png if a sheet or alert is open,
+    /// NAME-popover.png for a popover.
     private static func snapshot(_ name: String) {
-        for (window, suffix) in [(MainWindow.window, ""), (MainWindow.window?.attachedSheet, "-sheet")] {
+        let popover = MainWindow.window?.childWindows?.first { $0 != MainWindow.window?.attachedSheet }
+        for (window, suffix) in [
+            (MainWindow.window, ""), (MainWindow.window?.attachedSheet, "-sheet"), (popover, "-popover"),
+        ] {
             guard let window else { continue }
             let url = folder.appending(path: "\(name)\(suffix).png")
             let image = capture(window).flatMap { NSBitmapImageRep(cgImage: $0) } ?? draw(window)

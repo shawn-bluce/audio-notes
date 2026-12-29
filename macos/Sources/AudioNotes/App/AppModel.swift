@@ -5,10 +5,20 @@ import SwiftUI
 
 enum Page { case recordings, hotwords, settings }
 
+/// A message at the bottom of the window.
 struct Notice: Identifiable, Equatable {
+    /// A way back, e.g. "撤销".
+    struct Action {
+        let title: String
+        let run: @MainActor () -> Void
+    }
+
     let id = UUID()
     let kind: NoticeKind
     let text: String
+    var action: Action?
+
+    static func == (a: Notice, b: Notice) -> Bool { a.id == b.id }
 }
 
 /// App-wide state for the views: a main-actor mirror of `AppCore` plus
@@ -27,8 +37,12 @@ final class AppModel {
     private(set) var tags: [TagCount] = []
     private(set) var settings: SettingsInfo
     private(set) var hotwords: [String] = []
+    /// Recordings waiting for recognition; nil when there are none.
+    private(set) var queue: QueueInfo?
     private(set) var recorder = RecorderState.idle
     private(set) var live: LiveStatus?
+    /// The last input levels, newest last.
+    private(set) var levels = [Float](repeating: 0, count: 14)
     private(set) var silentWarning: SilentWarning?
     private(set) var notices: [Notice] = []
 
@@ -36,12 +50,21 @@ final class AppModel {
     /// The recording on the right. Set it through `select`.
     private(set) var recording: RecordingModel?
     var tagFilter: String?
-    let hotwordsEditor = HotwordsEditor()
-    /// The page to go to once the user agreed to drop hotword edits.
-    var leavingHotwordsFor: Page?
+    var showsSidebar = !UserDefaults.standard.bool(forKey: AppModel.sidebarKey) {
+        didSet { if !DevScript.isRunning { UserDefaults.standard.set(!showsSidebar, forKey: Self.sidebarKey) } }
+    }
+    private static let sidebarKey = "hidesSidebar"
+    var isFullScreen = false
+    /// Counts requests to put the cursor into the search field.
+    private(set) var searchRequests = 0
+    var isSearching = false
 
-    /// Dialogs, shown by the main window.
-    var summaryDialog: SummaryDialog?
+    /// The text in the hotword field.
+    var hotwordQuery = "" { didSet { addPastedLines() } }
+    /// All hotwords as text while they are edited that way.
+    var hotwordsText: String?
+
+    /// Shown by the main window.
     var confirmation: Confirmation?
 
     var searchText = "" { didSet { if searchText != oldValue { search(after: .milliseconds(250)) } } }
@@ -83,6 +106,7 @@ final class AppModel {
         case .libraryState:
             libraryState = core.libraryState()
             reload()
+            if recording == nil, page == .recordings { select(rows.first?.id) }
             if settings.autoTranscribe || settings.autoSummarize { notifier.ensureAuthorized() }
         case .libraryChanged:
             reload()
@@ -109,7 +133,7 @@ final class AppModel {
         update(\.tags, core.tagCounts())
         update(\.settings, core.settings())
         update(\.hotwords, core.hotwords())
-        hotwordsEditor.libraryChanged(hotwords)
+        update(\.queue, core.queue())
         if let tagFilter, !tags.contains(where: { $0.tag == tagFilter }) { self.tagFilter = nil }
         if libraryState == .ready, let recording, !recording.reload() { self.recording = nil }
         if !searchText.isEmpty { search(after: .zero) }
@@ -117,15 +141,17 @@ final class AppModel {
 
     // MARK: Notices
 
-    func show(_ kind: NoticeKind, _ text: String) {
-        let notice = Notice(kind: kind, text: text)
+    func show(_ kind: NoticeKind, _ text: String, action: Notice.Action? = nil) {
+        let notice = Notice(kind: kind, text: text, action: action)
+        // Only errors may pile up.
+        notices.removeAll { $0.kind != .error }
         notices.append(notice)
         if kind == .error {
             // Errors stay until dismissed, and must be seen.
             if !MainWindow.isOpen { MainWindow.open() }
         } else {
             Task {
-                try? await Task.sleep(for: .seconds(4))
+                try? await Task.sleep(for: .seconds(action == nil ? 4 : 8))
                 dismiss(notice)
             }
         }
@@ -134,10 +160,17 @@ final class AppModel {
     func dismiss(_ notice: Notice) { notices.removeAll { $0.id == notice.id } }
 
     /// Runs a library write in the background; a failure becomes a notice.
-    func write(_ work: @escaping @Sendable (AppCore) throws -> Void) {
+    func write(
+        _ work: @escaping @Sendable (AppCore) throws -> Void, then: @escaping @MainActor () -> Void = {}
+    ) {
         let core = core
         Task {
-            do { try await inOrder { try work(core) } } catch { show(.error, error.reason) }
+            do {
+                try await inOrder { try work(core) }
+                then()
+            } catch {
+                show(.error, error.reason)
+            }
         }
     }
 
@@ -168,27 +201,30 @@ final class AppModel {
 
     func row(_ id: String) -> RecordingRow? { rows.first { $0.id == id } }
 
-    /// Switches the right side; asks first when hotword edits would be lost.
+    /// Switches the right side.
     func show(_ page: Page) {
         guard page != self.page else { return }
-        if self.page == .hotwords, hotwordsEditor.isDirty {
-            leavingHotwordsFor = page
-            return
-        }
         self.page = page
         if page == .settings { notifier.refreshStatus() }
     }
 
-    func leaveHotwords() {
-        guard let page = leavingHotwordsFor else { return }
-        leavingHotwordsFor = nil
-        hotwordsEditor.reset(to: hotwords)
-        show(page)
+    /// Selects the recording above or below; returns its id.
+    func selectNeighbor(_ step: Int) -> String? {
+        let rows = visibleRows
+        guard step != 0, let at = rows.firstIndex(where: { $0.id == recording?.id }),
+            rows.indices.contains(at + step)
+        else { return nil }
+        select(rows[at + step].id)
+        return rows[at + step].id
+    }
+
+    func focusSearch() {
+        showsSidebar = true
+        searchRequests += 1
     }
 
     func select(_ id: String?, tab: DetailTab? = nil) {
         show(.recordings)
-        guard page == .recordings else { return }
         if recording?.id != id {
             recording = id.flatMap { RecordingModel(id: $0, app: self) }
         }
@@ -238,6 +274,7 @@ final class AppModel {
     // MARK: Recording
 
     func toggleRecording() { core.toggleRecording() }
+    func togglePause() { core.togglePause() }
 
     /// Polls time and levels while recording. In the common run-loop modes,
     /// so the menu bar keeps moving while its menu is open.
@@ -246,6 +283,7 @@ final class AppModel {
             liveTimer?.invalidate()
             liveTimer = nil
             live = nil
+            levels = levels.map { _ in 0 }
             return
         }
         live = core.live()
@@ -254,6 +292,9 @@ final class AppModel {
             MainActor.assumeIsolated {
                 let model = AppModel.shared
                 model.live = model.core.live()
+                if let live = model.live, !live.paused {
+                    model.levels = model.levels.dropFirst() + [max(live.mic, live.system)]
+                }
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -277,28 +318,94 @@ final class AppModel {
         }
         guard row.hasResults else { return run() }
         confirmation = Confirmation(
-            title: "重跑语音识别？",
+            title: "重新识别？",
             message: "会删除现有的转写校对（说话人名字、“我”的标记、逐句修改）和 AI 总结。",
-            action: "重跑", run: run)
+            action: "重新识别", run: run)
     }
 
+    /// Shows the choices for a summary: in a popover when there is one
+    /// already, otherwise they are on the page.
     func askSummary(_ id: String) {
-        guard let detail = core.recording(id: id) else { return }
-        summaryDialog = SummaryDialog(
-            id: id, context: detail.summaryContext, template: detail.summaryTemplate)
+        select(id, tab: .summary)
+        if recording?.detail.summary != nil { recording?.showsSummaryOptions = true }
     }
 
     /// Starts the summary; returns why it could not.
-    func summarize(_ dialog: SummaryDialog) async -> String? {
+    func summarize(_ id: String, context: String, template: String) async -> String? {
         let core = core
         do {
-            try await inOrder {
-                try core.runSummary(id: dialog.id, context: dialog.context, template: dialog.template)
-            }
+            try await inOrder { try core.runSummary(id: id, context: context, template: template) }
             notifier.ensureAuthorized()
             return nil
         } catch {
             return error.reason
+        }
+    }
+
+    /// The button under the progress of a recording.
+    func runNext(_ model: RecordingModel) {
+        let (id, next, context, template) = (model.id, model.detail.progress.next, model.context, model.template)
+        write { core in
+            switch next {
+            case .recognizeAndSummarize: try core.runBoth(id: id, context: context, template: template)
+            case .recognize: try core.runTranscription(id: id)
+            case .summarize: try core.runSummary(id: id, context: context, template: template)
+            }
+        } then: { [self] in
+            notifier.ensureAuthorized()
+        }
+    }
+
+    func recognizeAll() {
+        write {
+            try $0.recognizeAll()
+        } then: { [self] in
+            notifier.ensureAuthorized()
+        }
+    }
+
+    func stopQueue() { write { try $0.stopQueue() } }
+
+    // MARK: Hotwords
+
+    func addHotwords(_ text: String) {
+        write { _ = try $0.addHotwords(text: text) }
+        hotwordQuery = ""
+    }
+
+    /// Several pasted lines are several words, not a search.
+    private func addPastedLines() {
+        let text = hotwordQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Later: the field ignores a change made while it reports its own.
+        if text.contains(where: \.isNewline) { Task { addHotwords(text) } }
+    }
+
+    func removeHotword(_ word: String) {
+        let core = core
+        Task {
+            do {
+                let at = try await inOrder { try core.removeHotword(word: word) }
+                let undo = Notice.Action(title: "撤销") { [self] in
+                    write { try $0.restoreHotword(word: word, at: at) }
+                }
+                show(.info, "已删除“\(word)”", action: undo)
+            } catch {
+                show(.error, error.reason)
+            }
+        }
+    }
+
+    func editHotwords() {
+        hotwordsText = hotwords.joined(separator: "\n")
+        hotwordQuery = ""
+    }
+
+    func saveHotwords() {
+        guard let text = hotwordsText else { return }
+        write {
+            _ = try $0.saveHotwords(text: text)
+        } then: { [self] in
+            hotwordsText = nil
         }
     }
 
@@ -370,11 +477,4 @@ struct Confirmation: Identifiable {
     let message: String
     let action: String
     let run: @MainActor () -> Void
-}
-
-/// The "what is this recording" dialog before a summary.
-struct SummaryDialog: Identifiable, Equatable {
-    let id: String
-    var context: String
-    var template: String
 }

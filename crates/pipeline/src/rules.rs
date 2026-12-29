@@ -3,7 +3,7 @@
 //! be shown as-is. How a stage looks from this Mac is [`stage_view`].
 
 use an_core::{Overrides, Speakers, TranscriptView, Utterance};
-use an_store::{DeviceInfo, JobFile, Recording};
+use an_store::{DeviceInfo, JobFile, Recording, StageState};
 pub use an_store::{HEARTBEAT_STALE, StageView, stage_view};
 use chrono::{DateTime, TimeDelta, Utc};
 
@@ -30,6 +30,11 @@ pub fn check_summary(
     now: DateTime<Utc>,
 ) -> Result<(), String> {
     summary_rules(&rec.job, has_text(rec), llm_key, me, now)
+}
+
+/// Speech recognition never ran on `rec`, and could.
+pub fn never_transcribed(rec: &Recording) -> bool {
+    rec.job.transcription.state == StageState::Idle && rec.audio.is_some() && !rec.is_corrupt()
 }
 
 /// The recording's effective transcript (edits applied) has at least one

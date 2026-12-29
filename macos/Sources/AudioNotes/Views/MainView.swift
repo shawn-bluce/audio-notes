@@ -1,26 +1,31 @@
 import AudioNotesCore
 import SwiftUI
 
-/// The main window: recordings (or search results) on the left; the selected
-/// recording, hotwords or settings on the right.
+/// The main window: the list on the left; the selected recording or the
+/// settings on the right. Areas differ by background, not by lines.
 struct MainView: View {
     @Environment(AppModel.self) private var app
     @State private var isDropTarget = false
 
     var body: some View {
-        NavigationSplitView {
-            Sidebar()
-                .navigationSplitViewColumnWidth(min: 250, ideal: 288, max: 420)
-        } detail: {
-            content
-                .frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(nsColor: .textBackgroundColor))
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    if let warning = app.silentWarning { SilentBanner(warning: warning) }
-                }
+        HStack(spacing: 0) {
+            if app.showsSidebar {
+                Sidebar().frame(width: Metrics.sidebar)
+            }
+            VStack(spacing: 0) {
+                TitleRow()
+                if let warning = app.silentWarning { SilentBanner(warning: warning) }
+                content.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .overlay(alignment: .bottom) { Toasts().padding(.bottom, Metrics.bottomBar + 16) }
+            .background(Theme.bg)
         }
-        .frame(minWidth: 780, minHeight: 480)
-        .overlay(alignment: .topTrailing) { NoticeStack() }
+        .font(.system(size: 14))
+        .foregroundStyle(Theme.fg)
+        .frame(minWidth: 800, minHeight: 520)
+        .background(Theme.bg)
+        .background(WindowSetup())
+        .ignoresSafeArea()
         .dropDestination(for: URL.self) { urls, _ in
             app.importFiles(urls)
             return true
@@ -30,8 +35,8 @@ struct MainView: View {
         .overlay {
             if isDropTarget {
                 RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(Color.accentColor, lineWidth: 3)
-                    .background(Color.accentColor.opacity(0.08))
+                    .strokeBorder(Theme.btn, lineWidth: 3)
+                    .background(Theme.btn.opacity(0.08))
                     .allowsHitTesting(false)
                     .ignoresSafeArea()
             }
@@ -40,33 +45,105 @@ struct MainView: View {
     }
 
     @ViewBuilder private var content: some View {
-        if case .failed(let reason) = app.libraryState, app.page != .settings {
-            ContentUnavailableView(
-                "无法打开资料库", systemImage: "exclamationmark.triangle", description: Text(reason))
-        } else {
-            switch app.page {
-            case .hotwords: HotwordsView()
-            case .settings: SettingsView()
-            case .recordings:
-                if let recording = app.recording {
-                    DetailView(model: recording).id(recording.id)
-                } else {
-                    ContentUnavailableView(
-                        "选择一条录音", systemImage: "waveform", description: Text("也可以把音频文件拖进窗口导入"))
-                }
-            }
+        if app.page != .recordings {
+            SettingsView()
+        } else if case .failed(let reason) = app.libraryState {
+            Message("无法打开资料库", reason)
+        } else if let recording = app.recording {
+            RecordingView(model: recording).id(recording.id)
+        } else if app.libraryState == .ready {
+            Message("选择一条录音", "也可以把音频文件拖进窗口导入")
         }
     }
 }
 
-/// The questions and sheets that belong to the window.
+/// Text in the middle of an empty area.
+private struct Message: View {
+    let title: String
+    let text: String
+
+    init(_ title: String, _ text: String) {
+        self.title = title
+        self.text = text
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Text(title).font(.system(size: 15, weight: .semibold))
+            Text(text).font(.system(size: 13)).foregroundStyle(Theme.sub).textSelection(.enabled)
+        }
+        .multilineTextAlignment(.center)
+        .padding(32)
+    }
+}
+
+/// Top of the content: what the hidden sidebar would offer, and what can be
+/// done with the recording.
+private struct TitleRow: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if !app.showsSidebar {
+                IconButton("展开列表  ⌃⌘S", "sidebar.left") { app.showsSidebar = true }
+                    .padding(.leading, app.isFullScreen ? 0 : Metrics.trafficLights)
+                if app.recorder == .recording { MiniRecorder().padding(.leading, 8) }
+            }
+            Spacer(minLength: 0)
+            if app.page == .recordings, let recording = app.recording {
+                ShareMenu(id: recording.id)
+                IconButton("在 Finder 中显示", "folder") { app.reveal(recording.detail.folder) }
+                IconButton("删除", "trash") { app.askDelete(recording.id) }
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(height: Metrics.titleBar)
+    }
+}
+
+private struct ShareMenu: View {
+    @Environment(AppModel.self) private var app
+    let id: String
+
+    var body: some View {
+        Menu {
+            Button("导出 Markdown…") { app.exportMarkdown(id) }
+            ShareLink("分享 Markdown…", item: SharedNote(id: id, core: app.core), preview: SharePreview("Markdown"))
+        } label: {
+            IconLabel(symbol: "square.and.arrow.up")
+        }
+        .menuStyle(.button)
+        .buttonStyle(QuietButton())
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("分享")
+        .accessibilityLabel("分享")
+    }
+}
+
+/// A recording as a Markdown file, written when it is really shared.
+private struct SharedNote: Transferable {
+    let id: String
+    let core: AppCore
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .init(filenameExtension: "md") ?? .plainText) { note in
+            guard let file = note.core.markdown(id: note.id) else { throw CocoaError(.fileNoSuchFile) }
+            let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let url = folder.appending(path: file.name)
+            try file.text.write(to: url, atomically: true, encoding: .utf8)
+            return SentTransferredFile(url)
+        }
+    }
+}
+
+/// The questions that belong to the window.
 private struct Dialogs: ViewModifier {
     @Environment(AppModel.self) private var app
 
     func body(content: Content) -> some View {
-        @Bindable var app = app
         content
-            .sheet(item: $app.summaryDialog) { SummarySheet(dialog: $0) }
             .alert(
                 app.confirmation?.title ?? "",
                 isPresented: Binding(
@@ -77,12 +154,6 @@ private struct Dialogs: ViewModifier {
                 Button("取消", role: .cancel) {}
             } message: {
                 Text($0.message)
-            }
-            .alert("热词有未保存的修改", isPresented: $app.leavingHotwordsFor.isPresent()) {
-                Button("放弃修改并离开", role: .destructive) { app.leaveHotwords() }
-                Button("留在这里", role: .cancel) { app.leavingHotwordsFor = nil }
-            } message: {
-                Text("离开后修改会丢失。")
             }
     }
 }
@@ -95,59 +166,72 @@ private struct SilentBanner: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             Text(warning.text)
-                .font(.callout)
+                .font(.system(size: 13))
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button("打开系统设置") {
+            Button {
                 if let url = URL(string: warning.settingsUrl) { openURL(url) }
+            } label: {
+                Text("打开系统设置").font(.system(size: 13)).padding(.horizontal, 12).frame(height: 32)
             }
-            Button("关闭", systemImage: "xmark") { app.core.dismissSilentWarning() }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
+            .buttonStyle(FilledButton())
+            IconButton("关闭", "xmark") { app.core.dismissSilentWarning() }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(Color.orange.opacity(0.14), in: .rect(cornerRadius: 10))
-        .background(.background, in: .rect(cornerRadius: 10))
-        .padding(.horizontal, 24)
-        .padding(.vertical, 8)
+        .padding(.leading, 20)
+        .padding(.trailing, 10)
+        .padding(.vertical, 10)
+        .rounded(Theme.warn, 12)
+        .contentColumn()
+        .padding(.bottom, 8)
     }
 }
 
-/// Short messages in the corner of the window.
-private struct NoticeStack: View {
+/// Short messages at the bottom, some with a way back.
+private struct Toasts: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: 8) {
+        VStack(spacing: 8) {
             ForEach(app.notices) { notice in
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    icon(notice.kind)
-                    Text(notice.text)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button("关闭", systemImage: "xmark") { app.dismiss(notice) }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
+                HStack(alignment: .firstTextBaseline, spacing: 16) {
+                    Text(notice.text).textSelection(.enabled)
+                    Button(notice.action?.title ?? "知道了") {
+                        app.dismiss(notice)
+                        notice.action?.run()
+                    }
+                    .buttonStyle(.plain)
+                    .fontWeight(.semibold)
+                    .fixedSize()
                 }
-                .font(.callout)
-                .padding(12)
-                .background(.regularMaterial, in: .rect(cornerRadius: 10))
-                .shadow(color: .black.opacity(0.18), radius: 8, y: 2)
-                .frame(maxWidth: 380, alignment: .trailing)
-                .transition(.move(edge: .trailing).combined(with: .opacity))
+                .foregroundStyle(Theme.bg)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .rounded(Theme.fg, 10)
+                .frame(maxWidth: 560)
+                .transition(.opacity)
             }
         }
-        .padding(16)
-        .animation(.default, value: app.notices)
+        .padding(.horizontal, 24)
+        .animation(.easeOut(duration: 0.15), value: app.notices)
     }
+}
 
-    private func icon(_ kind: NoticeKind) -> some View {
-        switch kind {
-        case .info: Image(systemName: "info.circle.fill").foregroundStyle(Color.accentColor)
-        case .success: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-        case .error: Image(systemName: "exclamationmark.octagon.fill").foregroundStyle(.red)
+/// Makes the window's title bar an empty, 52 pt high strip on top of the
+/// content, with the traffic lights centered in it.
+private struct WindowSetup: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { SetupView() }
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    private final class SetupView: NSView {
+        override func viewDidMoveToWindow() {
+            guard let window else { return }
+            window.styleMask.insert(.fullSizeContentView)
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            window.titlebarSeparatorStyle = .none
+            window.toolbarStyle = .unified
+            window.toolbar = NSToolbar(identifier: "empty")
+            window.backgroundColor = NSColor(Theme.bg)
         }
     }
 }

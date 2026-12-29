@@ -27,7 +27,7 @@ mod views;
 mod tests;
 
 pub use app::{AppCore, AppEvent, AppListener, LibraryState, NoticeKind};
-pub use edits::HotwordsCheck;
+pub use edits::{HotwordLookup, HotwordsCheck};
 pub use keychain::KeyKind;
 pub use notify::{NotifyTarget, StageNotice};
 pub use session::{LiveStatus, RecorderState, SilentWarning};

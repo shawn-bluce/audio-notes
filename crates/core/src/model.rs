@@ -27,6 +27,9 @@ pub struct ActionItem {
     pub due: String,
     /// The user ("我") has to do or follow it up.
     pub mine: bool,
+    /// Where it was said, as the transcript writes it ("2:01"); "" when
+    /// unknown.
+    pub at: String,
 }
 
 /// What one summarization produces (the model's JSON answer). Missing lists
@@ -37,6 +40,9 @@ pub struct Summary {
     pub title: String,
     /// Paragraphs separated by a blank line.
     pub summary: String,
+    /// A short heading for each paragraph of `summary`, in order. Empty in
+    /// summaries written before headings existed.
+    pub headings: Vec<String>,
     pub key_points: Vec<String>,
     pub conclusions: Vec<String>,
     pub action_items: Vec<ActionItem>,
@@ -101,6 +107,11 @@ impl ActionItem {
     pub fn display_due(&self) -> Option<&str> {
         Some(self.due.trim()).filter(|d| !d.is_empty())
     }
+
+    /// Where it was said, in ms from the start of the recording.
+    pub fn at_ms(&self) -> Option<i64> {
+        crate::textfmt::parse_clock(&self.at)
+    }
 }
 
 impl Summary {
@@ -130,11 +141,47 @@ impl Summary {
         out
     }
 
-    /// The to-dos in display order: the user's own first, otherwise as given.
-    pub fn action_items_mine_first(&self) -> Vec<&ActionItem> {
-        let (mut mine, others): (Vec<_>, Vec<_>) = self.action_items.iter().partition(|a| a.mine);
+    /// The paragraphs with their headings. The headings are used only when
+    /// there is exactly one for every paragraph.
+    pub fn sections(&self) -> Vec<(Option<&str>, &str)> {
+        let paragraphs = self.paragraphs();
+        let named = self.headings.len() == paragraphs.len()
+            && self.headings.iter().all(|h| !h.trim().is_empty());
+        paragraphs
+            .into_iter()
+            .enumerate()
+            .map(|(i, p)| (named.then(|| self.headings[i].trim()), p))
+            .collect()
+    }
+
+    /// The to-dos in display order, each with its index in `action_items`:
+    /// the user's own first, otherwise as given.
+    pub fn action_items_mine_first(&self) -> Vec<(usize, &ActionItem)> {
+        let (mut mine, others): (Vec<_>, Vec<_>) = self
+            .action_items
+            .iter()
+            .enumerate()
+            .partition(|(_, a)| a.mine);
         mine.extend(others);
         mine
+    }
+
+    /// Changes every text shown to the user (not the times).
+    pub fn map_text(&mut self, f: impl Fn(&str) -> String) {
+        let items = self
+            .action_items
+            .iter_mut()
+            .flat_map(|a| [&mut a.task, &mut a.owner, &mut a.due]);
+        for text in [&mut self.title, &mut self.summary]
+            .into_iter()
+            .chain(&mut self.headings)
+            .chain(&mut self.key_points)
+            .chain(&mut self.conclusions)
+            .chain(&mut self.attention)
+            .chain(items)
+        {
+            *text = f(text);
+        }
     }
 }
 
@@ -401,6 +448,7 @@ mod tests {
             owner: owner.into(),
             due: String::new(),
             mine,
+            ..Default::default()
         };
         let s = Summary {
             action_items: vec![
@@ -413,13 +461,55 @@ mod tests {
         let order: Vec<_> = s
             .action_items_mine_first()
             .iter()
-            .map(|a| a.task.as_str())
+            .map(|(_, a)| a.task.as_str())
             .collect();
         assert_eq!(order, ["b", "a", "c"]);
         assert_eq!(s.action_items[0].display_owner(), Some("老张"));
         assert_eq!(s.action_items[1].display_owner(), None);
         assert_eq!(s.action_items[2].display_owner(), None);
         assert_eq!(s.action_items[0].display_due(), None);
+    }
+
+    #[test]
+    fn sections_need_one_heading_per_paragraph() {
+        let mut s = Summary {
+            summary: "一段。\n\n二段。".into(),
+            headings: vec![" 预算 ".into(), "时间".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            s.sections(),
+            [(Some("预算"), "一段。"), (Some("时间"), "二段。")]
+        );
+        s.headings.pop();
+        assert_eq!(s.sections(), [(None, "一段。"), (None, "二段。")]);
+        s.headings.push(" ".into());
+        assert_eq!(s.sections()[0].0, None);
+    }
+
+    #[test]
+    fn map_text_reaches_everything_shown() {
+        let t = || "祁燕".to_string();
+        let mut s = Summary {
+            title: t(),
+            summary: t(),
+            headings: vec![t()],
+            key_points: vec![t()],
+            conclusions: vec![t()],
+            action_items: vec![ActionItem {
+                task: t(),
+                owner: t(),
+                due: t(),
+                at: "0:01".into(),
+                mine: true,
+            }],
+            attention: vec![t()],
+        };
+        s.map_text(|x| x.replace("祁燕", "祁砚"));
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains("祁燕"));
+        assert_eq!(json.matches("祁砚").count(), 9);
+        assert_eq!(s.action_items[0].at_ms(), Some(1000));
     }
 
     #[test]

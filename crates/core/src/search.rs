@@ -156,10 +156,11 @@ pub fn contains(text: &str, term: &str) -> bool {
     !term.is_empty() && fold(text).contains(&fold(term))
 }
 
-/// A summary's every part as one text: paragraphs, key points,
+/// A summary's every part as one text: headings, paragraphs, key points,
 /// conclusions, to-dos ("事项（负责人，截止）") and things to watch.
 pub fn summary_text(summary: &Summary) -> String {
-    let mut parts: Vec<String> = vec![summary.summary.clone()];
+    let mut parts: Vec<String> = summary.headings.clone();
+    parts.push(summary.summary.clone());
     parts.extend(summary.key_points.iter().cloned());
     parts.extend(summary.conclusions.iter().cloned());
     for a in &summary.action_items {
@@ -481,6 +482,7 @@ mod tests {
                         owner: "你".into(),
                         due: "周五".into(),
                         mine: true,
+                        ..Default::default()
                     }],
                     ..Default::default()
                 }),
@@ -662,6 +664,7 @@ mod tests {
                     owner: "老张".into(),
                     due: " 周五 ".into(),
                     mine: false,
+                    ..Default::default()
                 },
                 ActionItem {
                     task: "乙".into(),

@@ -6,7 +6,8 @@
 //! (`<start>_recording.aac`) in the journal directory; `RecordingHandle::stop`
 //! remuxes it losslessly into `<start>_<end>.m4a` in the same directory, and
 //! `Recorder::recover_orphans` does the same for journals left behind by a
-//! crash. Capture follows the system default input/output devices, idle sleep
+//! crash. A recording can be paused: the capture is torn down meanwhile, and the
+//! file continues without a gap. Capture follows the system default input/output devices, idle sleep
 //! is prevented while recording, and a lid close / system sleep stops and
 //! saves the recording before the Mac is allowed to sleep.
 //!
@@ -245,12 +246,58 @@ impl Recorder {
 struct Shared {
     /// Set by `stop()`.
     stop: AtomicBool,
-    /// (first audio, end of recording).
-    clock: Mutex<(Option<Instant>, Option<Instant>)>,
+    /// The user wants the recording paused.
+    pause: AtomicBool,
+    clock: Mutex<Clock>,
+}
+
+/// Measures the recorded time.
+#[derive(Default)]
+struct Clock {
+    /// When the first audio arrived.
+    first: Option<Instant>,
+    /// When the recording ended.
+    end: Option<Instant>,
+    /// Stopped since (paused, or resuming but still without audio).
+    paused_at: Option<Instant>,
+    /// Total length of the pauses that are over.
+    paused: Duration,
+}
+
+impl Clock {
+    fn elapsed(&self, now: Instant) -> Duration {
+        let Some(first) = self.first else {
+            return Duration::ZERO;
+        };
+        self.paused_at
+            .or(self.end)
+            .unwrap_or(now)
+            .saturating_duration_since(first)
+            .saturating_sub(self.paused)
+    }
+
+    fn pause(&mut self, now: Instant) {
+        if self.end.is_none() {
+            self.paused_at.get_or_insert(now);
+        }
+    }
+
+    /// Audio is arriving. True for the very first time.
+    fn running(&mut self, now: Instant) -> bool {
+        let since = self.paused_at.take();
+        if self.first.is_none() {
+            self.first = Some(now);
+            return true;
+        }
+        if let Some(since) = since {
+            self.paused += now.saturating_duration_since(since);
+        }
+        false
+    }
 }
 
 impl Shared {
-    fn clock(&self) -> std::sync::MutexGuard<'_, (Option<Instant>, Option<Instant>)> {
+    fn clock(&self) -> std::sync::MutexGuard<'_, Clock> {
         self.clock.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -269,14 +316,28 @@ pub struct RecordingHandle {
 }
 
 impl RecordingHandle {
-    /// Time since the first audio arrived (zero before that). Stops advancing
-    /// once the recording has ended (e.g. after `PowerStop`).
+    /// Time since the first audio arrived (zero before that), pauses not
+    /// counted. Stops advancing once the recording has ended (e.g. after
+    /// `PowerStop`).
     pub fn elapsed(&self) -> Duration {
-        match *self.shared.clock() {
-            (Some(first), Some(end)) => end.saturating_duration_since(first),
-            (Some(first), None) => first.elapsed(),
-            (None, _) => Duration::ZERO,
+        self.shared.clock().elapsed(Instant::now())
+    }
+
+    /// Pauses or continues. While paused nothing is captured (the devices are
+    /// released) and nothing is written: the file goes on where it stopped.
+    /// Returns at once; sleep and lid close still stop and save.
+    pub fn set_paused(&self, paused: bool) {
+        self.shared.pause.store(paused, Ordering::SeqCst);
+        if paused {
+            self.shared.clock().pause(Instant::now());
         }
+        if let Some(control) = &self.control {
+            control.thread().unpark();
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.shared.pause.load(Ordering::SeqCst)
     }
 
     /// Stop recording and save it: stop IO → drain the writer → remux the
@@ -422,6 +483,33 @@ mod tests {
         assert!(path.exists());
         drop(live);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn clock_leaves_out_pauses() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let secs = |c: &Clock, s: u64| c.elapsed(at(s)).as_secs();
+        let mut c = Clock::default();
+        assert_eq!(secs(&c, 5), 0);
+        assert!(c.running(at(10)));
+        assert!(!c.running(at(11)));
+        assert_eq!(secs(&c, 20), 10);
+        c.pause(at(20));
+        c.pause(at(25));
+        assert_eq!(secs(&c, 80), 10);
+        // Only counts again once audio arrives.
+        assert!(!c.running(at(82)));
+        assert_eq!(secs(&c, 90), 18);
+        // Ended while paused.
+        c.pause(at(90));
+        c.end = Some(at(300));
+        assert_eq!(secs(&c, 400), 18);
+        // Paused before any audio arrived.
+        let mut c = Clock::default();
+        c.pause(at(1));
+        assert!(c.running(at(5)));
+        assert_eq!(secs(&c, 7), 2);
     }
 
     /// Needs real audio devices (and ideally permissions), so not run by default:

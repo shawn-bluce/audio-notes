@@ -1,7 +1,7 @@
 //! The library: an in-memory index of every recording folder, kept fresh by
 //! the file watcher, plus serialized read-modify-write operations.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -77,12 +77,33 @@ impl Recording {
     /// The transcript as the user sees it, proofreading applied.
     pub fn transcript_view(&self) -> Option<TranscriptView> {
         let t = self.transcript.as_ref()?;
-        Some(TranscriptView::new(
+        Some(TranscriptView::with_fixes(
             &t.utterances,
             &self.edits.speakers(),
             &self.edits.overrides,
+            &self.edits.fixes,
         ))
     }
+    /// The to-dos checked off in the current summary.
+    pub fn todos_done(&self) -> &BTreeSet<usize> {
+        static NONE: BTreeSet<usize> = BTreeSet::new();
+        match &self.summary {
+            Some(s) if s.run_id == self.edits.todos.summary_run => &self.edits.todos.done,
+            _ => &NONE,
+        }
+    }
+    /// Nobody named it yet: the title is only the time it was recorded.
+    pub fn is_untitled(&self) -> bool {
+        !self.meta.title_manual && self.meta.title == time_title(&self.meta.created_at)
+    }
+}
+
+/// The title a new recording gets.
+pub fn time_title<Tz: chrono::TimeZone>(at: &DateTime<Tz>) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    format!("录音 {}", at.format("%Y-%m-%d %H:%M"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -555,7 +576,7 @@ pub(crate) fn read_recording(id: &str, dir: &Path, files: &[FileEntry]) -> Optio
             .map_or_else(|| dir.join(name), |f| f.path.clone())
     };
     let mut corrupt = Vec::new();
-    let meta = match read_json::<Meta>(current.get(META)?.path.as_path()) {
+    let mut meta = match read_json::<Meta>(current.get(META)?.path.as_path()) {
         Ok(Some(m)) => m,
         Ok(None) => return None,
         Err(error) => {
@@ -597,10 +618,17 @@ pub(crate) fn read_recording(id: &str, dir: &Path, files: &[FileEntry]) -> Optio
             EditsFile::default()
         }
     };
+    let fixed = |text: &str| an_core::fix::apply(text, &edits.fixes);
+    if !edits.fixes.is_empty() && !meta.title_manual {
+        meta.title = fixed(&meta.title);
+    }
     let summary = match read_json::<SummaryFile>(&path_of(SUMMARY)) {
-        Ok(Some(s))
+        Ok(Some(mut s))
             if !run.is_empty() && s.transcript_run == *run && s.run_id == job.summary.run_id =>
         {
+            if !edits.fixes.is_empty() {
+                s.summary.map_text(fixed);
+            }
             Some(Arc::new(s))
         }
         Ok(_) => None,

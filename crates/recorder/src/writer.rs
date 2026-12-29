@@ -4,7 +4,8 @@
 //! frames at the session's sample rate. The writer:
 //!   * resamples to the pipeline rate when a session runs at another rate,
 //!   * inserts silence for the wall-clock gap between two sessions (device switch),
-//!     so the file duration matches real time and both channels stay aligned,
+//!     so the file duration matches real time and both channels stay aligned
+//!     (but nothing for a pause the user made),
 //!   * feeds the level meter and the silence detector, applies per-channel gain
 //!     control, and encodes (left = microphone, right = system) into the
 //!     crash-safe journal.
@@ -51,6 +52,8 @@ pub struct Feed {
     pub diag: Arc<Diag>,
     /// Set by the recorder once the session's IO has been torn down (no more data will come).
     pub closed: Arc<AtomicBool>,
+    /// The first session after a pause: continue where the last one ended.
+    pub after_pause: bool,
 }
 
 struct Active {
@@ -208,7 +211,9 @@ fn drain(rx: &Receiver<Feed>, sink: &mut Sink, done: &AtomicBool) -> Result<()> 
 
         if !a.started {
             a.started = true;
-            if let (Some(prev), Some(first)) = (prev_end_ns, a.feed.diag.first_ns()) {
+            if !a.feed.after_pause
+                && let (Some(prev), Some(first)) = (prev_end_ns, a.feed.diag.first_ns())
+            {
                 let gap_secs = (first.saturating_sub(prev) as f64 / 1e9).min(MAX_GAP_SECS);
                 sink.silence((gap_secs * SAMPLE_RATE).round() as u64)?;
                 log::debug!("gap filled: {gap_secs:.3}s");

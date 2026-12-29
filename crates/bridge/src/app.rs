@@ -285,7 +285,7 @@ impl Inner {
             .ready()
             .ok()
             .and_then(|(lib, _)| lib.get(&ev.id))
-            .map(|r| r.meta.title.clone());
+            .map(|r| crate::views::full_title(&r));
         if let Some(title) = title {
             self.emit(AppEvent::StageEnded {
                 notice: notify::content(ev, title),

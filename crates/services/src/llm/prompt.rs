@@ -107,13 +107,20 @@ pub(crate) const LECTURE: &str = r#"你是"我"的私人助理。"我"刚刚录�
 
 只写转写稿里有依据的内容；信息不明确时写"未明确"，不要猜测。"#;
 
+/// Asked for on top of every template's instructions: what the app needs to
+/// lay the note out. Kept apart so that the proven texts stay as they are.
+pub(crate) const LAYOUT: &str = r#"另外还有两个字段：
+- headings：给 summary 的每一段起一个小标题，与段落一一对应，顺序相同，数量必须相等。小标题是 2 到 8 个字的短语，点明这一段具体讲什么，例如"迁移节奏""付款时间"，不要用"背景""概述""其他"这类空泛的词，不加标点。小标题只放在 headings 里，不要写进 summary。
+- action_items 里的 at：这件事在录音里被说到的时间，照抄转写稿中最能说明这件事的那一句开头方括号里的时间，例如"2:01"，不带方括号。找不到对应的句子就留空字符串。"#;
+
 /// The instructions for `template`; Meeting is the original [`INSTRUCTIONS`].
-pub(crate) fn instructions(template: an_core::SummaryTemplate) -> &'static str {
+pub(crate) fn instructions(template: an_core::SummaryTemplate) -> String {
     use an_core::SummaryTemplate::*;
-    match template {
+    let text = match template {
         Meeting => INSTRUCTIONS,
         Memo => MEMO,
         Interview => INTERVIEW,
         Lecture => LECTURE,
-    }
+    };
+    format!("{text}\n\n{LAYOUT}")
 }

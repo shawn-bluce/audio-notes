@@ -154,10 +154,18 @@ fn tick_loop(ctx: &Context, rec: &mut Recording) -> (Cause, Option<DateTime<Loca
         // `stop()` unparks us, so a stop request is handled immediately.
         thread::park_timeout(TICK);
         ticks += 1;
-        if audio_start.is_none() && rec.devices.has_audio() {
+        let paused = ctx.shared.pause.load(Ordering::SeqCst);
+        if paused != rec.devices.is_paused() {
+            log::info!("{}", if paused { "paused" } else { "continuing" });
+            rec.devices.set_paused(paused);
+            if paused {
+                // `running` below may just have undone what the handle did.
+                ctx.shared.clock().pause(Instant::now());
+            }
+        }
+        if !paused && rec.devices.has_audio() && ctx.shared.clock().running(Instant::now()) {
             let now = Local::now();
             audio_start = Some(now);
-            ctx.shared.clock().0 = Some(Instant::now());
             let (mic, output) = rec.devices.device_names().unwrap_or_default();
             ctx.events.send(RecEvent::Started {
                 at: now,
@@ -196,8 +204,8 @@ fn shutdown(
     let end = Local::now();
     {
         let mut clock = ctx.shared.clock();
-        if clock.0.is_some() {
-            clock.1 = Some(Instant::now());
+        if clock.first.is_some() {
+            clock.end = Some(Instant::now());
         }
     }
     let dropped = devices.dropped_frames();

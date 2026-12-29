@@ -50,27 +50,30 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// Name of the json_schema in `text.format`.
 const SCHEMA_NAME: &str = "audio_note_summary";
 
-/// The JSON schema the answer is constrained to (the Go app's, verbatim).
+/// The JSON schema the answer is constrained to: the Go app's, plus
+/// `headings` and the to-dos' `at` (see [`prompt::LAYOUT`]).
 fn summary_schema() -> Value {
     let string_array = json!({ "type": "array", "items": { "type": "string" } });
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["title", "summary", "key_points", "conclusions", "action_items", "attention"],
+        "required": ["title", "summary", "headings", "key_points", "conclusions", "action_items", "attention"],
         "properties": {
             "title": { "type": "string" },
             "summary": { "type": "string" },
+            "headings": string_array,
             "key_points": string_array,
             "conclusions": string_array,
             "action_items": { "type": "array", "items": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["task", "owner", "due", "mine"],
+                "required": ["task", "owner", "due", "mine", "at"],
                 "properties": {
                     "task": { "type": "string" },
                     "owner": { "type": "string" },
                     "due": { "type": "string" },
                     "mine": { "type": "boolean" },
+                    "at": { "type": "string" },
                 },
             }},
             "attention": string_array,
@@ -229,7 +232,7 @@ impl Client {
         input: &str,
     ) -> Result<SummaryOutcome, LlmError> {
         let (text, model, raw) = self.respond(
-            prompt::instructions(template),
+            &prompt::instructions(template),
             input,
             SCHEMA_NAME,
             summary_schema(),
@@ -429,8 +432,8 @@ mod tests {
                 200,
                 answer(
                     "completed",
-                    r#"{"title":"  问候  ","summary":"打招呼。","key_points":["你好"],"conclusions":["要打招呼"],
-                    "action_items":[{"task":"回复","owner":"你","due":"明天（11 月 3 日）","mine":true}]}"#,
+                    r#"{"title":"  问候  ","summary":"打招呼。","headings":["开场"],"key_points":["你好"],"conclusions":["要打招呼"],
+                    "action_items":[{"task":"回复","owner":"你","due":"明天（11 月 3 日）","mine":true,"at":"0:00"}]}"#,
                 ),
             )
         });
@@ -449,7 +452,9 @@ mod tests {
         let body = req.json();
         assert_eq!(body["model"], DEFAULT_MODEL);
         assert_eq!(body["input"], "[0:00] 说话人 1: 你好");
-        assert_eq!(body["instructions"], prompt::INSTRUCTIONS);
+        let instructions = body["instructions"].as_str().unwrap();
+        assert!(instructions.starts_with(prompt::INSTRUCTIONS));
+        assert!(instructions.ends_with(prompt::LAYOUT));
         assert_eq!(body["reasoning"]["effort"], DEFAULT_EFFORT);
         assert_eq!(body["max_output_tokens"], MAX_OUTPUT_TOKENS);
         let format = &body["text"]["format"];
@@ -460,6 +465,7 @@ mod tests {
         let s = &out.summary;
         assert_eq!(s.title, "问候", "title is trimmed");
         assert_eq!(s.summary, "打招呼。");
+        assert_eq!(s.sections(), [(Some("开场"), "打招呼。")]);
         assert_eq!(s.key_points, vec!["你好"]);
         assert_eq!(s.conclusions, vec!["要打招呼"]);
         assert!(
@@ -472,7 +478,8 @@ mod tests {
                 task: "回复".into(),
                 owner: "你".into(),
                 due: "明天（11 月 3 日）".into(),
-                mine: true
+                mine: true,
+                at: "0:00".into(),
             }]
         );
         assert_eq!(out.model, "deepseek-flash");
@@ -693,21 +700,30 @@ mod tests {
         let c = client(&server);
         c.summarize(SummaryTemplate::Meeting, "x").unwrap();
         let meeting = server.last().json();
-        assert_eq!(meeting["instructions"], prompt::INSTRUCTIONS);
+        assert_eq!(
+            meeting["instructions"],
+            prompt::instructions(SummaryTemplate::Meeting)
+        );
         c.summarize(SummaryTemplate::Interview, "x").unwrap();
         let interview = server.last().json();
-        assert_eq!(interview["instructions"], prompt::INTERVIEW);
+        assert_eq!(
+            interview["instructions"],
+            prompt::instructions(SummaryTemplate::Interview)
+        );
         assert_eq!(interview["text"]["format"], meeting["text"]["format"]);
         assert_eq!(interview["text"]["format"]["schema"], summary_schema());
     }
 
     #[test]
     fn template_prompts_keep_the_shared_rules() {
-        let all: Vec<&str> = SummaryTemplate::ALL
+        let all: Vec<String> = SummaryTemplate::ALL
             .iter()
             .map(|t| prompt::instructions(*t))
             .collect();
-        assert_eq!(all[0], prompt::INSTRUCTIONS, "Meeting is the Go prompt");
+        assert!(
+            all[0].starts_with(prompt::INSTRUCTIONS),
+            "Meeting starts with the Go prompt"
+        );
         for (i, p) in all.iter().enumerate() {
             for needle in [
                 r#"你是"我"的私人助理。"#,
@@ -727,6 +743,8 @@ mod tests {
                 "conclusions：",
                 "action_items：",
                 "attention：",
+                "headings：",
+                " at：",
             ] {
                 assert!(p.contains(field), "template {i}: {field}");
             }

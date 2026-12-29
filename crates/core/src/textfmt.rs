@@ -54,6 +54,30 @@ pub fn clock(ms: i64) -> String {
     }
 }
 
+/// The position written by [`clock`] ("m:ss" or "h:mm:ss", brackets and
+/// spaces around it ignored), in ms.
+pub fn parse_clock(s: &str) -> Option<i64> {
+    let parts: Vec<&str> = s
+        .trim_matches(|c: char| c.is_whitespace() || "[]【】".contains(c))
+        .split(':')
+        .collect();
+    if !(2..=3).contains(&parts.len()) {
+        return None;
+    }
+    let mut total = 0i64;
+    for (i, p) in parts.iter().enumerate() {
+        if p.is_empty() || p.len() > 4 || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let n: i64 = p.parse().ok()?;
+        if i > 0 && n >= 60 {
+            return None;
+        }
+        total = total * 60 + n;
+    }
+    Some(total * 1000)
+}
+
 /// A length rounded to the nearest minute.
 pub fn minutes(ms: i64) -> i64 {
     (ms + 30_000) / 60_000
@@ -69,6 +93,22 @@ pub fn one_line(s: &str) -> String {
 mod tests {
     use super::*;
     use chrono::{FixedOffset, Utc};
+
+    #[test]
+    fn parses_clocks() {
+        assert_eq!(parse_clock("2:01"), Some(121_000));
+        assert_eq!(parse_clock(" [0:00] "), Some(0));
+        assert_eq!(parse_clock("1:02:03"), Some(3_723_000));
+        assert_eq!(parse_clock("75:10"), Some(4_510_000));
+        for bad in [
+            "", "12", "2:75", "a:10", "1:2:3:4", "-1:00", "2:", "约 2:01",
+        ] {
+            assert_eq!(parse_clock(bad), None, "{bad}");
+        }
+        for ms in [0, 61_000, 3_600_000, 7_384_000] {
+            assert_eq!(parse_clock(&clock(ms)), Some(ms));
+        }
+    }
 
     // Ported from Go textfmt_test.go.
     #[test]

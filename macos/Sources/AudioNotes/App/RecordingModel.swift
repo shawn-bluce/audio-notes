@@ -16,14 +16,21 @@ final class RecordingModel {
     private var chosenTab: DetailTab?
     /// The tab the user picked, or whichever has something to show.
     var tab: DetailTab {
-        get { chosenTab ?? (detail.summary == nil && detail.transcript != nil ? .transcript : .summary) }
+        get { chosenTab ?? .summary }
         set { chosenTab = newValue }
     }
+    /// There is something to read; otherwise only the progress is shown.
+    var isNote: Bool { detail.summary != nil || detail.transcript != nil }
+
+    // Choices for the next summary.
+    var template: String
+    var context: String
+    var showsSummaryOptions = false
 
     // Edits in progress.
     var titleDraft: String?
-    private(set) var sentenceEdit: SentenceEdit?
-    private(set) var speakerEdit: SpeakerEdit?
+    var sentenceEdit: SentenceEdit?
+    var speakerEdit: SpeakerEdit?
     /// Asks what to do about a name that another speaker already has.
     var merge: MergeQuestion?
 
@@ -44,7 +51,16 @@ final class RecordingModel {
         let run: String
     }
 
-    // One speaker's sentences highlighted and stepped through.
+    /// A sentence on screen.
+    struct ShownSentence {
+        /// In `sentences`.
+        let position: Int
+        let sentence: SentenceInfo
+        /// Under the speaker's name.
+        let startsTurn: Bool
+    }
+
+    // Only one speaker's sentences, stepped through one by one.
     private(set) var focusedSpeaker: String?
     /// Play only the focused speaker.
     var focusOnly = false { didSet { followFocus() } }
@@ -58,6 +74,8 @@ final class RecordingModel {
         self.id = id
         self.app = app
         self.detail = detail
+        template = detail.summaryTemplate
+        context = detail.summaryContext
         readTranscript()
         playerMoved()
     }
@@ -65,6 +83,9 @@ final class RecordingModel {
     /// Re-reads the recording; false when it is gone.
     func reload() -> Bool {
         guard let new = app.core.recording(id: id) else { return false }
+        // Choices not made here follow the library.
+        if template == detail.summaryTemplate { template = new.summaryTemplate }
+        if context == detail.summaryContext { context = new.summaryContext }
         detail = new
         readTranscript()
         return true
@@ -110,7 +131,42 @@ final class RecordingModel {
         app.write { [id] in try work($0, id) }
     }
 
+    // MARK: Summary
+
+    func toggleTodo(_ todo: ActionInfo) {
+        guard let run = detail.summary?.run else { return }
+        write { try $0.setTodo(id: $1, run: run, index: todo.index, done: !todo.done) }
+    }
+
+    // MARK: Misheard hotwords
+
+    func fixWord(_ wrong: String, _ right: String) {
+        let (id, run) = (id, run)
+        app.write {
+            try $0.fixWord(id: id, run: run, wrong: wrong, right: right)
+        } then: { [app] in
+            let undo = Notice.Action(title: "撤销") {
+                app.write { try $0.undoFix(id: id, run: run, wrong: wrong) }
+            }
+            app.show(.info, "已全部改成“\(right)”", action: undo)
+        }
+    }
+
+    func undoFix(_ wrong: String) {
+        let run = run
+        write { try $0.undoFix(id: $1, run: run, wrong: wrong) }
+    }
+
     // MARK: Sentences
+
+    var shownSentences: [ShownSentence] {
+        var shown: [ShownSentence] = []
+        for (i, s) in sentences.enumerated() where focusedSpeaker == nil || s.speaker == focusedSpeaker {
+            let previous = shown.last?.sentence.speaker
+            shown.append(ShownSentence(position: i, sentence: s, startsTurn: shown.isEmpty || previous != s.speaker))
+        }
+        return shown
+    }
 
     func editSentence(_ s: SentenceInfo) {
         sentenceEdit = SentenceEdit(index: s.index, run: run, text: s.text)
@@ -118,10 +174,11 @@ final class RecordingModel {
 
     func cancelSentenceEdit() { sentenceEdit = nil }
 
-    func saveSentence(_ text: String) {
+    func saveSentence() {
         guard let edit = sentenceEdit else { return }
         sentenceEdit = nil
-        write { try $0.setSentence(id: $1, run: edit.run, index: edit.index, text: text) }
+        guard sentences.first(where: { $0.index == edit.index })?.text != edit.text else { return }
+        write { try $0.setSentence(id: $1, run: edit.run, index: edit.index, text: edit.text) }
     }
 
     // MARK: Speakers
@@ -133,11 +190,12 @@ final class RecordingModel {
     func cancelSpeakerEdit() { speakerEdit = nil }
 
     /// Saves the typed name, or asks when another speaker already has it.
-    func saveSpeakerName(_ text: String) {
+    func saveSpeakerName() {
         guard let edit = speakerEdit, let transcript = detail.transcript else { return }
         speakerEdit = nil
+        guard speakers.first(where: { $0.id == edit.speaker })?.name != edit.text else { return }
         do {
-            let check = try transcript.checkName(speaker: edit.speaker, raw: text)
+            let check = try transcript.checkName(speaker: edit.speaker, raw: edit.text)
             if let name = check.name, let other = check.conflict,
                 let this = speakers.first(where: { $0.id == edit.speaker })
             {
@@ -193,7 +251,8 @@ final class RecordingModel {
         player.current == id && player.durationMs > 0 ? player.durationMs : detail.durationMs
     }
 
-    func play(from sentence: SentenceInfo) { player.play(id, at: sentence.startMs) }
+    func play(at ms: UInt64) { player.play(id, at: ms) }
+    func play(from sentence: SentenceInfo) { play(at: sentence.startMs) }
 
     /// Called on every player tick.
     func playerMoved() {
@@ -204,6 +263,8 @@ final class RecordingModel {
 
     func toggleFocus(_ speaker: String) {
         focusedSpeaker = focusedSpeaker == speaker ? nil : speaker
+        // Everybody is heard again.
+        if focusedSpeaker == nil { focusOnly = false }
     }
 
     var canStepBack: Bool {

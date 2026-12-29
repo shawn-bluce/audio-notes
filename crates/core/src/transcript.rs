@@ -14,6 +14,7 @@
 
 use std::collections::HashMap;
 
+use crate::fix::{self, Fixes};
 use crate::model::{Overrides, Speakers, Utterance};
 use crate::textfmt;
 
@@ -57,6 +58,16 @@ impl TranscriptView {
     /// was merged into (or its lowest member's, if that speaker has no
     /// visible sentence).
     pub fn new(utterances: &[Utterance], speakers: &Speakers, overrides: &Overrides) -> Self {
+        Self::with_fixes(utterances, speakers, overrides, &Fixes::new())
+    }
+
+    /// Like [`Self::new`], with `fixes` applied to every sentence.
+    pub fn with_fixes(
+        utterances: &[Utterance],
+        speakers: &Speakers,
+        overrides: &Overrides,
+        fixes: &Fixes,
+    ) -> Self {
         let mut view = TranscriptView {
             speakers: speakers.clone(),
             ..Default::default()
@@ -83,7 +94,7 @@ impl TranscriptView {
                 start_ms: u.start_ms,
                 end_ms: u.end_ms,
                 speaker,
-                text: text.to_owned(),
+                text: fix::apply(text, fixes),
                 edited: override_text.is_some(),
                 turn_start,
             });

@@ -8,7 +8,17 @@ use an_core::{Speakers, SummaryTemplate};
 use an_store::{EFFORTS, Library, Settings, StoreError};
 
 use crate::keychain::KeyKind;
+use crate::views::full_title;
 use crate::{AppCore, AppError, AppResult};
+
+/// What the hotword field finds, or could add.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HotwordLookup {
+    pub matches: Vec<String>,
+    /// What to tell the user.
+    pub info: String,
+    pub can_add: bool,
+}
 
 /// Live validation of the hotwords editor.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -54,6 +64,23 @@ impl AppCore {
         })
     }
 
+    fn write_fixes(
+        &self,
+        id: &str,
+        run: &str,
+        f: impl FnOnce(&mut an_core::Fixes),
+    ) -> AppResult<()> {
+        self.write("修改", |lib| {
+            lib.update_edits(id, |e| {
+                if e.transcript_run != run {
+                    return Err("转写已经更新，请重试".into());
+                }
+                f(&mut e.fixes);
+                Ok(())
+            })
+        })
+    }
+
     fn write_settings(&self, f: impl FnOnce(&mut Settings)) -> AppResult<()> {
         self.write("保存设置", |lib| lib.update_settings(f))
     }
@@ -66,7 +93,10 @@ impl AppCore {
     /// Renames by hand: the AI never overwrites this title. Nothing happens
     /// when the title did not change.
     pub fn rename(&self, id: String, title: String) -> AppResult<()> {
-        if self.rec(&id).is_some_and(|r| r.meta.title == title.trim()) {
+        if self
+            .rec(&id)
+            .is_some_and(|r| full_title(&r) == title.trim())
+        {
             return Ok(());
         }
         let title = an_core::validate::title(&title)
@@ -120,6 +150,29 @@ impl AppCore {
             .map_err(AppError::new)
     }
 
+    /// Speech recognition and, once it succeeded, the AI summary.
+    pub fn run_both(&self, id: String, context: String, template: String) -> AppResult<()> {
+        let (_, pipeline) = self.inner.ready()?;
+        let template = SummaryTemplate::from_id_or_default(&template);
+        pipeline
+            .run_both(&id, &context, template)
+            .map_err(AppError::new)
+    }
+
+    /// Queues every recording that was never recognized.
+    pub fn recognize_all(&self) -> AppResult<()> {
+        let (_, pipeline) = self.inner.ready()?;
+        pipeline.queue_transcriptions().map_err(AppError::new)?;
+        Ok(())
+    }
+
+    /// Takes back what is still waiting in the queue.
+    pub fn stop_queue(&self) -> AppResult<()> {
+        let (_, pipeline) = self.inner.ready()?;
+        pipeline.cancel_queued();
+        Ok(())
+    }
+
     /// Deletes the recording on every Mac.
     pub fn delete(&self, id: String) -> AppResult<()> {
         self.write("删除", |lib| lib.delete(&id))
@@ -133,9 +186,11 @@ impl AppCore {
         let index = index as usize;
         let text = an_core::validate::utterance_text(&text)
             .map_err(|e| AppError::new(format!("未保存：{e}")))?;
+        // As it would be shown without this correction.
         let original = self.rec(&id).and_then(|r| {
             let t = r.transcript.as_ref()?;
-            Some(t.utterances.get(index)?.text.trim().to_string())
+            let text = t.utterances.get(index)?.text.trim();
+            Some(an_core::fix::apply(text, &r.edits.fixes))
         });
         self.write("修改句子", |lib| {
             lib.update_edits(&id, |e| {
@@ -147,6 +202,30 @@ impl AppCore {
                 } else {
                     e.overrides.insert(index, text);
                 }
+                Ok(())
+            })
+        })
+    }
+
+    /// Replaces `wrong` with `right` in this recording's transcript, summary
+    /// and AI title. The recognized text is kept.
+    pub fn fix_word(&self, id: String, run: String, wrong: String, right: String) -> AppResult<()> {
+        self.write_fixes(&id, &run, |fixes| {
+            fixes.insert(wrong, right);
+        })
+    }
+
+    pub fn undo_fix(&self, id: String, run: String, wrong: String) -> AppResult<()> {
+        self.write_fixes(&id, &run, |fixes| {
+            fixes.remove(&wrong);
+        })
+    }
+
+    /// Checks a to-do of summary run `run` on or off.
+    pub fn set_todo(&self, id: String, run: String, index: u32, done: bool) -> AppResult<()> {
+        self.write("保存待办", |lib| {
+            lib.update_edits(&id, |e| {
+                e.set_todo(&run, index as usize, done);
                 Ok(())
             })
         })
@@ -215,6 +294,74 @@ impl AppCore {
             .ready()
             .map(|(lib, _)| lib.hotwords())
             .unwrap_or_default()
+    }
+
+    /// What to show for the text in the hotword field. Not blocking.
+    pub fn hotword_lookup(&self, query: String) -> HotwordLookup {
+        let words = self.hotwords();
+        let query = query.trim();
+        let folded = query.to_lowercase();
+        let known = words.iter().any(|w| w.to_lowercase() == folded);
+        let total = words.len();
+        let matches: Vec<String> = words
+            .into_iter()
+            .filter(|w| w.to_lowercase().contains(&folded))
+            .collect();
+        let error = an_core::validate::hotwords(query).err();
+        let info = match (&error, matches.len()) {
+            _ if query.is_empty() => format!("{total} 个热词"),
+            (Some(e), _) => e.to_string(),
+            _ if known => "已经有这个词了".into(),
+            (_, 0) => "没有这个词，按回车添加".into(),
+            (_, n) => format!("找到 {n} 个相近的，按回车添加“{query}”"),
+        };
+        HotwordLookup {
+            matches,
+            info,
+            can_add: !query.is_empty() && !known && error.is_none(),
+        }
+    }
+
+    /// Adds words (one per line) in front of the others and returns how many
+    /// were new.
+    pub fn add_hotwords(&self, text: String) -> AppResult<u32> {
+        let old = self.hotwords();
+        let known: std::collections::HashSet<String> =
+            old.iter().map(|w| w.to_lowercase()).collect();
+        let fail = |e| AppError::new(format!("热词未保存：{e}"));
+        let new: Vec<String> = an_core::validate::hotwords(&text.replace('\r', "\n"))
+            .map_err(fail)?
+            .into_iter()
+            .filter(|w| !known.contains(&w.to_lowercase()))
+            .collect();
+        let added = new.len() as u32;
+        if added > 0 {
+            let all: Vec<String> = new.into_iter().chain(old).collect();
+            // Checks the number of words.
+            let all = an_core::validate::hotwords(&all.join("\n")).map_err(fail)?;
+            self.write("保存热词", |lib| lib.set_hotwords(&all))?;
+        }
+        Ok(added)
+    }
+
+    /// Returns where it was, for [`Self::restore_hotword`].
+    pub fn remove_hotword(&self, word: String) -> AppResult<u32> {
+        let mut words = self.hotwords();
+        let Some(at) = words.iter().position(|w| *w == word) else {
+            return Ok(0);
+        };
+        words.remove(at);
+        self.write("删除热词", |lib| lib.set_hotwords(&words))?;
+        Ok(at as u32)
+    }
+
+    pub fn restore_hotword(&self, word: String, at: u32) -> AppResult<()> {
+        let mut words = self.hotwords();
+        if !words.contains(&word) {
+            words.insert((at as usize).min(words.len()), word);
+            self.write("恢复热词", |lib| lib.set_hotwords(&words))?;
+        }
+        Ok(())
     }
 
     /// Validates editor text (one word per line). Not blocking.

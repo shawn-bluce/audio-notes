@@ -1,130 +1,212 @@
 import AudioNotesCore
 import SwiftUI
 
+/// The settings and, next to them, the hotwords. Everything is saved at once.
 struct SettingsView: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                Text("设置").font(.system(size: 26, weight: .bold)).frame(height: 36).accessibilityAddTraits(.isHeader)
+                Segments(
+                    items: [(Page.settings, "通用"), (.hotwords, "热词")],
+                    selection: Binding(get: { app.page }, set: { app.show($0) }))
+                if app.page == .hotwords { HotwordsView() } else { GeneralSettings() }
+            }
+            .contentColumn()
+            .padding(.top, 8)
+            .padding(.bottom, 48)
+            .overlayScroller()
+        }
+    }
+}
+
+private struct GeneralSettings: View {
     @Environment(AppModel.self) private var app
     @Environment(Notifier.self) private var notifier
 
     var body: some View {
-        // Centered, with the scroll bar still at the window's edge.
-        GeometryReader { geometry in
-            form.contentMargins(.horizontal, max(0, (geometry.size.width - 720) / 2), for: .scrollContent)
-        }
-    }
-
-    private var form: some View {
-        Form {
-            Section {
-                KeyRow(kind: .asr, name: "豆包语音识别 API Key")
-                KeyRow(kind: .deepSeek, name: "DeepSeek API Key")
-            } header: {
-                Text("API Key（仅本机）")
-            } footer: {
-                note("Key 保存在这台 Mac 的钥匙串里，不会写进 iCloud 资料库。每台 Mac 需要各自填写。")
-            }
-
-            Section {
-                Toggle("保存或导入后自动语音识别", isOn: automation(\.autoTranscribe) { try $0.setAutoTranscribe(on: $1) })
-                Toggle("识别完成后自动 AI 总结", isOn: automation(\.autoSummarize) { try $0.setAutoSummarize(on: $1) })
-            } header: {
-                Text("自动化")
-            } footer: {
-                note("所有 Mac 共用这两个开关；只在保存或导入这条录音的那台 Mac 上自动执行。")
+        VStack(alignment: .leading, spacing: 28) {
+            Card("自动化") {
+                Row("保存或导入后自动语音识别", "只在保存或导入的那台 Mac 上执行") {
+                    toggle("自动语音识别", \.autoTranscribe) { try $0.setAutoTranscribe(on: $1) }
+                }
+                Row("识别完成后自动 AI 总结") {
+                    toggle("自动总结", \.autoSummarize) { try $0.setAutoSummarize(on: $1) }
+                }
             }
             .disabled(app.libraryState != .ready)
 
-            Section {
-                ModelField()
-                Picker("推理强度", selection: app.setting(\.effort) { try $0.setEffort(effort: $1) }) {
-                    ForEach(efforts(), id: \.self) { Text($0) }
+            Card("AI 总结") {
+                Row("默认模板", "没有单独选过模板的录音都用它") {
+                    Choice(
+                        title: "默认模板", items: summaryTemplates().map { ($0.id, $0.name) },
+                        selection: app.setting(\.defaultTemplate) { try $0.setDefaultTemplate(template: $1) })
                 }
-                .pickerStyle(.segmented)
-                Picker(selection: app.setting(\.defaultTemplate) { try $0.setDefaultTemplate(template: $1) }) {
-                    ForEach(summaryTemplates(), id: \.id) { Text($0.name).tag($0.id) }
-                } label: {
-                    Text("默认模板")
-                    Text("自动总结和没有选过模板的录音使用它")
+                Row("推理强度") {
+                    Choice(
+                        title: "推理强度", items: efforts().map { ($0, $0) },
+                        selection: app.setting(\.effort) { try $0.setEffort(effort: $1) })
                 }
-                .pickerStyle(.segmented)
-            } header: {
-                Text("AI 总结")
-            } footer: {
-                note("所有 Mac 共用。")
+                Row("模型") { ModelField() }
             }
             .disabled(app.libraryState != .ready)
 
-            Section("通知（仅本机）") { notifications }
+            Card("API Key，只存在这台 Mac 的钥匙串") {
+                KeyRow(kind: .asr, name: "豆包语音识别")
+                KeyRow(kind: .deepSeek, name: "DeepSeek")
+            }
 
-            Section("资料库") {
-                LabeledContent {
-                    if let path = app.core.libraryPath() {
-                        Button("在 Finder 中显示") { app.reveal(path) }
+            Card("这台 Mac") {
+                Row("处理完成时通知", notificationNote) {
+                    if notifier.status == .authorized || notifier.status == .denied {
+                        SmallButton("打开系统设置") { notifier.openSystemSettings() }
                     }
-                } label: {
-                    Text("资料库位置")
-                    Text(app.core.libraryPath() ?? "不可用").textSelection(.enabled)
                 }
-                LabeledContent("本机", value: app.core.deviceName() ?? "未知")
-                LabeledContent {
-                    Button("打开") { app.reveal(app.core.logPath()) }
-                } label: {
-                    Text("日志")
-                    Text((app.core.logPath() as NSString).abbreviatingWithTildeInPath)
+                Row("资料库", libraryPlace) {
+                    if let path = app.core.libraryPath() {
+                        SmallButton("在 Finder 中显示") { app.reveal(path) }
+                    }
                 }
+                Row("日志", (app.core.logPath() as NSString).abbreviatingWithTildeInPath) {
+                    SmallButton("打开") { app.reveal(app.core.logPath()) }
+                }
+                Row("本机名称") { Text(app.core.deviceName() ?? "未知").foregroundStyle(Theme.sub) }
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
-    }
-
-    private func note(_ text: String) -> some View {
-        Text(text)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// A switch that makes the app work (and notify) by itself.
-    private func automation(
-        _ path: WritableKeyPath<SettingsInfo, Bool>,
+    private func toggle(
+        _ title: String, _ path: WritableKeyPath<SettingsInfo, Bool>,
         _ save: @escaping @Sendable (AppCore, Bool) throws -> Void
-    ) -> Binding<Bool> {
+    ) -> some View {
         let setting = app.setting(path, save)
-        return Binding(
-            get: { setting.wrappedValue },
-            set: {
-                if $0 { notifier.ensureAuthorized() }
-                setting.wrappedValue = $0
-            })
+        return Toggle(
+            title,
+            isOn: Binding(
+                get: { setting.wrappedValue },
+                set: {
+                    if $0 { notifier.ensureAuthorized() }
+                    setting.wrappedValue = $0
+                })
+        )
+        .toggleStyle(SwitchStyle())
     }
 
-    private var notifications: some View {
-        LabeledContent {
-            HStack {
-                Badge(status.badge, status.color)
-                if notifier.status == .authorized || notifier.status == .denied {
-                    Button("打开系统设置") { notifier.openSystemSettings() }
+    private var notificationNote: String {
+        switch notifier.status {
+        case .authorized: "已允许"
+        case .denied: "没有允许，需要在系统设置里打开"
+        case .notDetermined: "第一次开始识别或总结时会询问"
+        case .unknown: "读取中…"
+        case .unsupported: "开发版没有应用标识，系统不允许它发送通知"
+        }
+    }
+
+    /// iCloud's folder has an unreadable path; everything else is shown as is.
+    private var libraryPlace: String {
+        guard let path = app.core.libraryPath() else { return "不可用" }
+        guard let range = path.range(of: "/com~apple~CloudDocs/") else { return path }
+        return "iCloud 云盘 / " + path[range.upperBound...].replacing("/", with: " / ")
+    }
+}
+
+/// A titled group of rows.
+private struct Card<Content: View>: View {
+    let title: String
+    let content: Content
+
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.sub)
+                .accessibilityAddTraits(.isHeader)
+            VStack(spacing: 0) { content }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 6)
+                .rounded(Theme.fill, 12)
+        }
+    }
+}
+
+private struct Row<Control: View>: View {
+    let title: String
+    let note: String?
+    let control: Control
+
+    init(_ title: String, _ note: String? = nil, @ViewBuilder control: () -> Control) {
+        self.title = title
+        self.note = note
+        self.control = control()
+    }
+
+    var body: some View {
+        HStack(spacing: 24) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                if let note {
+                    Text(note).font(.system(size: 13)).foregroundStyle(Theme.sub).textSelection(.enabled)
                 }
             }
-        } label: {
-            Text("处理完成时通知")
-            if !status.note.isEmpty { Text(status.note) }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            control
         }
+        .padding(.vertical, 8)
+        .frame(minHeight: 52)
+    }
+}
+
+private struct SmallButton: View {
+    let title: String
+    let action: () -> Void
+
+    init(_ title: String, action: @escaping () -> Void) {
+        self.title = title
+        self.action = action
     }
 
-    private var status: (badge: String, color: Color, note: String) {
-        switch notifier.status {
-        case .authorized:
-            ("已允许", .green, "语音识别和 AI 总结在这台 Mac 上完成或失败时通知你。可以在系统设置里调整样式或关闭。")
-        case .denied:
-            ("未允许", .orange, "通知被关闭了。想在处理完成时收到通知，请在系统设置里允许 AudioNotes 发送通知。")
-        case .notDetermined:
-            ("尚未询问", .secondary, "第一次开始语音识别或 AI 总结时会询问是否允许通知。")
-        case .unknown:
-            ("读取中…", .secondary, "")
-        case .unsupported:
-            ("开发版不支持", .secondary, "从终端运行的开发版没有应用标识，系统不允许它发送通知（只写入日志）。")
+    var body: some View {
+        Button(action: action) { Text(title).padding(.horizontal, 14).frame(height: 34).fixedSize() }
+            .buttonStyle(FilledButton())
+    }
+}
+
+/// A pop-up menu that looks like the other controls.
+private struct Choice: View {
+    let title: String
+    let items: [(id: String, name: String)]
+    @Binding var selection: String
+
+    var body: some View {
+        Menu {
+            Picker(title, selection: $selection) {
+                ForEach(items, id: \.id) { Text($0.name).tag($0.id) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            HStack {
+                Text(items.first { $0.id == selection }?.name ?? selection)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.down").font(.system(size: 10, weight: .medium))
+            }
+            .padding(.horizontal, 12)
+            .frame(width: 120, height: 34)
         }
+        .menuStyle(.button)
+        .buttonStyle(FilledButton())
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel(title)
+        .accessibilityValue(selection)
     }
 }
 
@@ -132,53 +214,53 @@ private struct KeyRow: View {
     @Environment(AppModel.self) private var app
     let kind: KeyKind
     let name: String
-    @State private var text = ""
-    @State private var saved = ""
-    @State private var isRevealed = false
+    @State private var isSaved = false
+    /// The new key while it is being typed.
+    @State private var draft: String?
+    @FocusState private var isFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(name)
-                Spacer()
-                saved.isEmpty ? Badge("未填写", .secondary) : Badge("已保存在钥匙串", .green)
-            }
-            HStack {
-                Group {
-                    if isRevealed {
-                        TextField(name, text: $text, prompt: Text("未填写"))
-                    } else {
-                        SecureField(name, text: $text, prompt: Text("未填写"))
-                    }
+        Row(name, isSaved ? "已保存" : "还没有填写") {
+            if draft != nil {
+                SecureField(name, text: Binding(get: { draft ?? "" }, set: { draft = $0 }), prompt: Text("粘贴新的 Key"))
+                    .labelsHidden()
+                    .textFieldStyle(.plain)
+                    .focused($isFocused)
+                    .onAppear { isFocused = true }
+                    .onSubmit(save)
+                    .onExitCommand { draft = nil }
+                    .padding(.horizontal, 12)
+                    .frame(width: 220, height: 34)
+                    .rounded(Theme.fill2, 8)
+                if draft?.isEmpty == false {
+                    SmallButton("保存", action: save)
+                } else if isSaved {
+                    SmallButton("清除") { store("") }
                 }
-                .labelsHidden()
-                .textFieldStyle(.roundedBorder)
-                .onSubmit { save(text) }
-                Button(isRevealed ? "隐藏" : "显示", systemImage: isRevealed ? "eye.slash" : "eye") {
-                    isRevealed.toggle()
-                }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
-                Button("保存") { save(text) }.buttonStyle(.borderedProminent).disabled(text == saved)
-                Button("清除") { save("") }.disabled(saved.isEmpty && text.isEmpty)
+                SmallButton("取消") { draft = nil }
+            } else {
+                SmallButton(isSaved ? "更换" : "填写") { draft = "" }
             }
         }
-        .padding(.vertical, 4)
         .onAppear(perform: load)
         // The keys are read from the Keychain before the library opens.
-        .onChange(of: app.libraryState) { if text == saved { load() } }
+        .onChange(of: app.libraryState, load)
     }
 
-    private func load() {
-        saved = app.core.apiKey(kind: kind)
-        text = saved
+    private func load() { isSaved = !app.core.apiKey(kind: kind).isEmpty }
+
+    private func save() {
+        if let draft, !draft.isEmpty { store(draft) }
     }
 
-    private func save(_ value: String) {
+    private func store(_ value: String) {
         Task { [core = app.core] in
             do {
                 app.show(.success, try await inOrder { try core.setApiKey(kind: kind, value: value) })
+                draft = nil
                 load()
+                // Whether something can be started depends on the keys.
+                app.reload()
             } catch {
                 app.show(.error, error.reason)
             }
@@ -193,13 +275,19 @@ private struct ModelField: View {
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        TextField("DeepSeek 模型", text: $text, prompt: Text(defaultModel()))
+        PlainField(defaultModel(), text: $text)
+            .multilineTextAlignment(.trailing)
+            .foregroundStyle(isFocused ? Theme.fg : Theme.sub)
             .focused($isFocused)
             .onSubmit(save)
             .onChange(of: isFocused) { if !isFocused { save() } }
             .onAppear { text = app.settings.model }
             .onDisappear(perform: save)
             .onChange(of: app.settings.model) { if !isFocused { text = app.settings.model } }
+            .padding(.horizontal, isFocused ? 12 : 0)
+            .frame(width: 240, height: 34)
+            .rounded(isFocused ? Theme.fill2 : .clear, 8)
+            .accessibilityLabel("模型")
     }
 
     private func save() {

@@ -1,45 +1,44 @@
 import AudioNotesCore
 import SwiftUI
 
-/// Playback of the shown recording, with the focused speaker's strip above.
+/// Playback of the shown recording.
 struct PlayerBar: View {
     @Environment(Player.self) private var player
     let model: RecordingModel
-    /// Slider position while it is being dragged.
+    /// Position while it is being dragged, 0...1.
     @State private var dragged: Double?
 
     private var isLoading: Bool { player.loading == model.id }
     private var isPlaying: Bool { player.current == model.id && player.isPlaying }
-    private var position: Double { dragged ?? Double(model.playhead ?? 0) }
+    private var end: Double { Double(max(model.durationMs, 1)) }
+    private var fraction: Double { dragged ?? min(Double(model.playhead ?? 0) / end, 1) }
 
     var body: some View {
-        VStack(spacing: 0) {
+        HStack(spacing: 16) {
+            playButton
             if let failure = player.failure, failure.id == model.id {
-                Text(failure.reason)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 8)
+                Text(failure.reason).foregroundStyle(Theme.red).lineLimit(3).textSelection(.enabled)
+                Spacer(minLength: 0)
+            } else {
+                Text(clock(ms: UInt64(fraction * end))).frame(minWidth: 32, alignment: .leading)
+                track
+                Text(isLoading ? "正在下载…" : clock(ms: model.durationMs)).foregroundStyle(Theme.sub)
             }
-            if let id = model.focusedSpeaker, let speaker = model.speakers.first(where: { $0.id == id }) {
-                FocusBar(model: model, speaker: speaker).padding(.top, 8)
+            Button {
+                player.nextRate()
+            } label: {
+                Text("\(player.rate.formatted())×").frame(width: 48, height: 32)
             }
-            HStack(spacing: 12) {
-                playButton
-                time(UInt64(position)).frame(minWidth: 40, alignment: .leading)
-                VStack(spacing: 4) {
-                    slider
-                    if let speaker = model.focusedSpeaker { FocusMarks(model: model, speaker: speaker) }
-                }
-                time(model.durationMs)
-                if isLoading { Text("下载中…").font(.caption).foregroundStyle(.secondary) }
-            }
-            .frame(height: 67)
+            .buttonStyle(FilledButton())
+            .help("播放速度")
+            .accessibilityLabel("播放速度")
+            .accessibilityValue("\(player.rate.formatted()) 倍")
         }
-        .padding(.horizontal, 20)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider() }
+        .font(.system(size: 13))
+        .monospacedDigit()
+        .padding(.horizontal, 28)
+        .frame(height: Metrics.bottomBar)
+        .background(Theme.side)
     }
 
     private var playButton: some View {
@@ -47,111 +46,72 @@ struct PlayerBar: View {
             player.toggle(model.id)
         } label: {
             ZStack {
-                Circle().fill(Color.accentColor)
                 if isLoading {
-                    ProgressView().controlSize(.small).tint(.white)
+                    ProgressView().controlSize(.small).colorScheme(.dark)
                 } else {
-                    Image(systemName: isPlaying ? "pause.fill" : "play.fill").foregroundStyle(.white)
+                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(.white)
                 }
             }
-            .frame(width: 32, height: 32)
+            .frame(width: 44, height: 44)
         }
-        .buttonStyle(.plain)
-        .help(isLoading ? "正在从 iCloud 下载…" : isPlaying ? "暂停" : "播放")
+        .buttonStyle(FilledButton(color: Theme.btn, radius: 22))
+        .help(isLoading ? "正在从 iCloud 下载…" : isPlaying ? "暂停  空格" : "播放  空格")
         .accessibilityLabel(isPlaying ? "暂停" : "播放")
     }
 
-    private var slider: some View {
-        Slider(
-            value: Binding(get: { min(position, end) }, set: { dragged = $0 }), in: 0...end
-        ) { isEditing in
-            guard !isEditing, let ms = dragged.map({ UInt64($0) }) else { return }
-            dragged = nil
-            if player.current == model.id { player.seek(ms) } else { player.play(model.id, at: ms) }
-        }
-        .controlSize(.small)
-        .accessibilityLabel("播放位置")
-    }
-
-    private var end: Double { Double(max(model.durationMs, 1)) }
-
-    private func time(_ ms: UInt64) -> some View {
-        Text(clock(ms: ms)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
-    }
-}
-
-/// Steps through one speaker's sentences.
-private struct FocusBar: View {
-    @Bindable var model: RecordingModel
-    let speaker: SpeakerInfo
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Circle().fill(Color.speaker(speaker.colorIndex)).frame(width: 8, height: 8)
-            Text("\(speaker.label) 的话").fontWeight(.semibold).lineLimit(1)
-            if let progress = model.focusProgress {
-                Text(progress.reached == 0 ? "共 \(progress.total) 句" : "第 \(progress.reached) / \(progress.total) 句")
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
+    private var track: some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            ZStack(alignment: .leading) {
+                Capsule().fill(Theme.fill2)
+                if let speaker = model.focusedSpeaker { SpeakerMarks(model: model, speaker: speaker) }
+                Capsule().fill(Theme.btn).frame(width: width * fraction)
             }
-            Button("上一句", systemImage: "chevron.left") { model.step(forward: false) }
-                .disabled(!model.canStepBack)
-            Button("下一句", systemImage: "chevron.right") { model.step(forward: true) }
-                .disabled(!model.canStepForward)
-            Toggle("只播放 TA 的话", isOn: $model.focusOnly).toggleStyle(.switch).controlSize(.mini)
-            Spacer(minLength: 0)
-            Button("退出", systemImage: "xmark") { model.toggleFocus(speaker.id) }
-                .labelStyle(.iconOnly)
-                .help("退出（不再突出这个人）")
+            .frame(height: 4)
+            .frame(maxHeight: .infinity)
+            .contentShape(.rect)
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { dragged = min(max($0.location.x / width, 0), 1) }
+                    .onEnded { _ in
+                        if let dragged { move(to: dragged) }
+                        dragged = nil
+                    })
         }
-        .buttonStyle(.borderless)
-        .font(.callout)
+        .frame(height: 44)
+        .accessibilityElement()
+        .accessibilityLabel("播放进度")
+        .accessibilityValue(clock(ms: UInt64(fraction * end)))
+        .accessibilityAdjustableAction { direction in
+            let step = 10_000 / end
+            move(to: min(max(fraction + (direction == .increment ? step : -step), 0), 1))
+        }
+    }
+
+    private func move(to fraction: Double) {
+        let ms = UInt64(fraction * end)
+        if player.current == model.id { player.seek(ms) } else { player.play(model.id, at: ms) }
     }
 }
 
-/// Where the focused speaker talks, lined up with the slider's track.
-private struct FocusMarks: View {
+/// Where the chosen speaker talks.
+private struct SpeakerMarks: View {
     let model: RecordingModel
     let speaker: String
 
-    private struct Mark {
-        let sentence: SentenceInfo
-        let range: ClosedRange<CGFloat>
-    }
-
     var body: some View {
-        GeometryReader { geometry in
-            let marks = marks(width: geometry.size.width)
-            Canvas { context, size in
-                for mark in marks {
-                    let rect = CGRect(
-                        x: mark.range.lowerBound, y: 0,
-                        width: mark.range.upperBound - mark.range.lowerBound, height: size.height)
-                    context.fill(
-                        Path(roundedRect: rect, cornerRadius: 2),
-                        with: .color(.speaker(mark.sentence.colorIndex)))
-                }
+        Canvas { context, size in
+            let scale = size.width / CGFloat(max(model.durationMs, 1))
+            for s in model.sentences where s.speaker == speaker {
+                let start = min(CGFloat(s.startMs) * scale, size.width - 2)
+                let width = max(CGFloat(s.endMs - min(s.startMs, s.endMs)) * scale, 2)
+                context.fill(
+                    Path(CGRect(x: start, y: 0, width: width, height: size.height)),
+                    with: .color(Theme.speaker(s.colorIndex)))
             }
-            .background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 3))
-            .contentShape(.rect)
-            .gesture(
-                SpatialTapGesture().onEnded { tap in
-                    if let mark = marks.first(where: { $0.range.contains(tap.location.x) }) {
-                        model.jump(to: mark.sentence)
-                    }
-                })
         }
-        .frame(height: 6)
-        // The track starts half a knob inside the slider.
-        .padding(.horizontal, 6)
-    }
-
-    private func marks(width: CGFloat) -> [Mark] {
-        let scale = width / CGFloat(max(model.durationMs, 1))
-        return model.sentences.filter { $0.speaker == speaker }.map { s in
-            let start = min(CGFloat(s.startMs) * scale, width - 3)
-            return Mark(sentence: s, range: start...max(min(CGFloat(s.endMs) * scale, width), start + 3))
-        }
+        .allowsHitTesting(false)
     }
 }

@@ -1,219 +1,235 @@
 import AudioNotesCore
 import SwiftUI
 
-/// Speakers and sentences. Expands into the lazy stack of `DetailView`.
+/// Speakers and sentences. Expands into the lazy stack of `RecordingView`.
 struct TranscriptView: View {
     let model: RecordingModel
 
     var body: some View {
-        if model.sentences.isEmpty {
-            Placeholder(model.detail.transcript == nil ? model.detail.transcriptPlaceholder : "没有识别到语音")
-        } else {
-            VStack(alignment: .leading, spacing: 12) {
-                FlowLayout(spacing: 8) {
-                    ForEach(model.speakers, id: \.id) { SpeakerChip(model: model, speaker: $0) }
-                    if model.detail.canEdit, model.detail.transcript?.speakersUntouched() == false {
-                        Button("全部还原") { model.askResetSpeakers() }
-                            .buttonStyle(.borderless)
-                            .font(.caption)
-                    }
+        VStack(alignment: .leading, spacing: 12) {
+            FlowLayout(spacing: 8) {
+                ForEach(model.speakers, id: \.id) { SpeakerChip(model: model, speaker: $0) }
+                if model.detail.canEdit, model.detail.transcript?.speakersUntouched() == false {
+                    TextButton("全部还原") { model.askResetSpeakers() }
                 }
-                Text(
-                    model.detail.canEdit
-                        ? "点说话人只看 TA 的话；点句子从该处播放，悬停后点笔修改。右键说话人或点箭头可重命名、标记“我”，重名即合并。"
-                        : "点说话人可以只看 TA 的话、一句句听；点句子从该处播放。"
-                )
-                .font(.caption)
-                .foregroundStyle(.tertiary)
             }
-            .padding(.bottom, 12)
-            ForEach(Array(model.sentences.enumerated()), id: \.element.index) { position, sentence in
-                SentenceRow(model: model, position: position, sentence: sentence)
-            }
+            if model.focusedSpeaker != nil { FocusBar(model: model) }
+            FixedWords(model: model).font(.system(size: 13)).foregroundStyle(Theme.sub)
+        }
+        .padding(.bottom, 6)
+        ForEach(model.shownSentences, id: \.sentence.index) { shown in
+            SentenceRow(model: model, shown: shown)
         }
     }
 }
 
 private struct SpeakerChip: View {
-    let model: RecordingModel
+    @Bindable var model: RecordingModel
     let speaker: SpeakerInfo
 
-    private var isFocused: Bool { model.focusedSpeaker == speaker.id }
-    private var color: Color { .speaker(speaker.colorIndex) }
+    private var isOn: Bool { model.focusedSpeaker == speaker.id }
 
     var body: some View {
-        if let edit = model.speakerEdit, edit.speaker == speaker.id {
-            InlineEditor(
-                prompt: "说话人的名字", initial: edit.text, save: model.saveSpeakerName,
-                cancel: model.cancelSpeakerEdit
-            )
-            .frame(width: 290)
-        } else if model.detail.canEdit {
-            chip.contextMenu { menu }
-        } else {
-            chip
-        }
-    }
-
-    private var chip: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 0) {
             Button {
                 model.toggleFocus(speaker.id)
             } label: {
-                HStack(spacing: 6) {
-                    Circle().fill(color).frame(width: 8, height: 8)
-                    Text(speaker.label).fontWeight(.medium)
-                    if speaker.merged > 0 {
-                        Text("+\(speaker.merged)").font(.caption).foregroundStyle(.tertiary)
-                    }
+                HStack(spacing: 8) {
+                    Circle().fill(Theme.speaker(speaker.colorIndex)).frame(width: 8, height: 8)
+                    Text(speaker.label)
+                    if speaker.merged > 0 { Text("+\(speaker.merged)").foregroundStyle(Theme.sub) }
                 }
-                .padding(.leading, 10)
-                .padding(.trailing, model.detail.canEdit ? 2 : 12)
-                .frame(height: 26)
+                .padding(.leading, 14)
+                .padding(.trailing, model.detail.canEdit ? 4 : 14)
+                .frame(height: 34)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .help(help)
+            .help(isOn ? "显示所有人说的" : "只看 TA 说的")
+            .accessibilityAddTraits(isOn ? .isSelected : [])
             if model.detail.canEdit {
-                Menu {
-                    menu
-                } label: {
-                    Image(systemName: "chevron.down").imageScale(.small)
-                }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .foregroundStyle(.secondary)
-                .fixedSize()
-                .padding(.trailing, 9)
-                .accessibilityLabel("\(speaker.label)的操作")
+                Button("修改 \(speaker.label)", systemImage: "chevron.down") { model.editSpeaker(speaker) }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10, weight: .medium))
+                    .frame(width: 34, height: 34)
+                    .contentShape(.rect)
+                    .popover(isPresented: isEditing, arrowEdge: .bottom) {
+                        SpeakerEditor(model: model, speaker: speaker)
+                    }
             }
         }
-        .background(
-            isFocused ? AnyShapeStyle(color.opacity(0.16)) : AnyShapeStyle(.quaternary.opacity(0.6)), in: .capsule
-        )
-        .overlay { if isFocused { Capsule().strokeBorder(color) } }
+        .rounded(isOn ? Theme.fill2 : Theme.fill, 17)
     }
 
-    private var help: String {
-        if isFocused { return "取消突出" }
-        return speaker.merged > 0
-            ? "突出 TA 的话（已合并 \(speaker.merged) 位说话人）" : "突出 TA 的话，可以一句一句地听"
+    private var isEditing: Binding<Bool> {
+        Binding(
+            get: { model.speakerEdit?.speaker == speaker.id },
+            // Closing it keeps the typed name, like leaving a field does.
+            set: { if !$0, model.speakerEdit?.speaker == speaker.id { model.saveSpeakerName() } })
+    }
+}
+
+/// Name, "我" and undoing, for one speaker.
+private struct SpeakerEditor: View {
+    @Bindable var model: RecordingModel
+    let speaker: SpeakerInfo
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            PlainField(
+                "名字",
+                text: Binding(
+                    get: { model.speakerEdit?.text ?? "" }, set: { model.speakerEdit?.text = $0 })
+            )
+            .focused($isFocused)
+            .onAppear { isFocused = true }
+            .onSubmit { model.saveSpeakerName() }
+            .onExitCommand { model.cancelSpeakerEdit() }
+            .padding(.horizontal, 10)
+            .frame(height: 34)
+            .rounded(Theme.bg, 7)
+            item(speaker.isMe ? "这是我（已标记）" : "标记为我") { model.toggleMe(speaker.id) }
+            if speaker.marked { item("还原成识别结果") { model.resetSpeaker(speaker.id) } }
+            Text(speaker.merged > 0 ? "已合并 \(speaker.merged) 位说话人" : "改成同名就会合并")
+                .foregroundStyle(Theme.sub)
+                .padding(.horizontal, 10)
+        }
+        .font(.system(size: 13))
+        .padding(10)
+        .frame(width: 220)
+        .popoverStyle()
     }
 
-    @ViewBuilder private var menu: some View {
-        if speaker.merged > 0 { Section("已合并 \(speaker.merged) 位说话人") { nameItems } } else { nameItems }
-        Divider()
-        Button("还原成识别结果") { model.resetSpeaker(speaker.id) }.disabled(!speaker.marked)
+    private func item(_ title: String, action: @escaping () -> Void) -> some View {
+        Button {
+            model.saveSpeakerName()
+            action()
+        } label: {
+            Text(title).padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+        }
+        .buttonStyle(QuietButton(radius: 7, highlight: Theme.fill))
     }
+}
 
-    @ViewBuilder private var nameItems: some View {
-        Button("重命名…", systemImage: "pencil") { model.editSpeaker(speaker) }
-        Toggle("这是我", isOn: Binding(get: { speaker.isMe }, set: { _ in model.toggleMe(speaker.id) }))
+/// Listening to one speaker sentence by sentence.
+private struct FocusBar: View {
+    @Bindable var model: RecordingModel
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if let progress = model.focusProgress {
+                Text(progress.reached == 0 ? "共 \(progress.total) 句" : "第 \(progress.reached) / \(progress.total) 句")
+                    .monospacedDigit()
+                    .padding(.trailing, 4)
+            }
+            TextButton("上一句") { model.step(forward: false) }.disabled(!model.canStepBack)
+            TextButton("下一句") { model.step(forward: true) }.disabled(!model.canStepForward)
+            Spacer(minLength: 0)
+            Text("只播放 TA 说的").padding(.trailing, 4)
+            Toggle("只播放 TA 说的", isOn: $model.focusOnly).toggleStyle(SwitchStyle())
+        }
+        .font(.system(size: 13))
+        .foregroundStyle(Theme.sub)
     }
 }
 
 private struct SentenceRow: View {
     @Environment(AppModel.self) private var app
     let model: RecordingModel
-    let position: Int
-    let sentence: SentenceInfo
+    let shown: RecordingModel.ShownSentence
     @State private var isHovered = false
 
-    private var isActive: Bool { model.activeSentence == position }
-    private var isDimmed: Bool { model.focusedSpeaker.map { $0 != sentence.speaker } ?? false }
+    private var sentence: SentenceInfo { shown.sentence }
+    private var isActive: Bool { model.activeSentence == shown.position }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            if sentence.turnStart, !sentence.label.isEmpty {
-                Button(sentence.label) { model.toggleFocus(sentence.speaker) }
-                    .buttonStyle(.plain)
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(Color.speaker(sentence.colorIndex))
-                    .padding(.leading, 64)
-                    .padding(.top, position > 0 ? 14 : 0)
+        VStack(alignment: .leading, spacing: 0) {
+            if shown.startsTurn, !sentence.label.isEmpty {
+                Text(sentence.label)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.speaker(sentence.colorIndex))
+                    .padding(EdgeInsets(top: 14, leading: 64, bottom: 2, trailing: 0))
             }
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(sentence.time)
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(isActive ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.tertiary))
-                    .frame(width: 52, alignment: .leading)
+            HStack(alignment: .top, spacing: 0) {
+                Button {
+                    model.play(from: sentence)
+                } label: {
+                    Text(sentence.time)
+                        .font(.system(size: 13))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.sub)
+                        .padding(.leading, 10)
+                        .padding(.top, 5)
+                        .frame(width: 64, alignment: .leading)
+                        .frame(minHeight: 26, alignment: .top)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .help("从这里播放")
                 if let edit = model.sentenceEdit, edit.index == sentence.index {
-                    InlineEditor(
-                        prompt: "留空会删除这句话", initial: edit.text, save: model.saveSentence,
-                        cancel: model.cancelSentenceEdit)
+                    SentenceEditor(model: model)
                 } else {
                     text
+                    pen
                 }
             }
-            .padding(.horizontal, 12)
             .padding(.vertical, 4)
-            .background(background, in: .rect(cornerRadius: 8))
-            .padding(.horizontal, -12)
+            .padding(.trailing, 8)
+            .rounded(isActive ? Theme.fill : .clear, 8)
             .onHover { isHovered = $0 }
         }
-        .opacity(isDimmed ? 0.35 : 1)
-    }
-
-    private var background: AnyShapeStyle {
-        if isActive { return AnyShapeStyle(Color.accentColor.opacity(0.14)) }
-        return isHovered ? AnyShapeStyle(.quaternary.opacity(0.4)) : AnyShapeStyle(.clear)
+        .contextMenu {
+            Button("从这里播放") { model.play(from: sentence) }
+            Button("复制这句") { app.copy(sentence.text, what: "这句话") }
+            if model.detail.canEdit { Button("修改…") { model.editSentence(sentence) } }
+        }
     }
 
     private var text: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(sentence.text)
-                .font(.system(size: 15))
-                .italic(sentence.edited)
-                .lineSpacing(5)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(.rect)
-                .onTapGesture { model.play(from: sentence) }
-                .accessibilityAddTraits(.isButton)
-            if model.detail.canEdit {
-                Button("修改这句", systemImage: "pencil") { model.editSentence(sentence) }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .opacity(isHovered ? 1 : 0)
-            }
-        }
-        .contextMenu {
-            Button("从这里播放", systemImage: "play") { model.play(from: sentence) }
-            Button("复制这句", systemImage: "doc.on.doc") { app.copy(sentence.text, what: "这句话") }
-            if model.detail.canEdit {
-                Button("修改…", systemImage: "pencil") { model.editSentence(sentence) }
-            }
-        }
+        let parts = sentence.parts.isEmpty ? [RichPart(text: sentence.text, fix: nil)] : sentence.parts
+        return RichText(parts: parts, fix: model.fixWord)
+            .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+    }
+
+    private var pen: some View {
+        Button("修改这一句", systemImage: "pencil") { model.editSentence(sentence) }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.plain)
+            .font(.system(size: 13))
+            .foregroundStyle(Theme.sub)
+            .frame(width: 28, height: 26)
+            .contentShape(.rect)
+            .opacity(isHovered && model.detail.canEdit ? 1 : 0)
+            .disabled(!model.detail.canEdit)
+            .help(sentence.edited ? "修改这一句（改过）" : "修改这一句")
     }
 }
 
-/// A focused text field with save and cancel (also Return and Escape).
-private struct InlineEditor: View {
-    let prompt: String
-    let save: (String) -> Void
-    let cancel: () -> Void
-    @State private var text: String
+/// Saved with Return or by clicking elsewhere; Escape leaves it as it was.
+private struct SentenceEditor: View {
+    @Bindable var model: RecordingModel
     @FocusState private var isFocused: Bool
 
-    init(prompt: String, initial: String, save: @escaping (String) -> Void, cancel: @escaping () -> Void) {
-        self.prompt = prompt
-        self.save = save
-        self.cancel = cancel
-        _text = State(initialValue: initial)
-    }
-
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            TextField(prompt, text: $text, axis: .vertical)
-                .textFieldStyle(.roundedBorder)
-                .focused($isFocused)
-                .onSubmit { save(text) }
-                .onExitCommand(perform: cancel)
-                .onAppear { isFocused = true }
-            Button("保存") { save(text) }.buttonStyle(.borderedProminent)
-            Button("取消", action: cancel)
-        }
-        .controlSize(.small)
+        TextField(
+            "留空会删除这句话",
+            text: Binding(get: { model.sentenceEdit?.text ?? "" }, set: { model.sentenceEdit?.text = $0 }),
+            axis: .vertical
+        )
+        .textFieldStyle(.plain)
+        .reading()
+        .focused($isFocused)
+        .onAppear { isFocused = true }
+        .onSubmit { model.saveSentence() }
+        .onExitCommand { model.cancelSentenceEdit() }
+        .onChange(of: isFocused) { _, focused in if !focused { model.saveSentence() } }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .rounded(Theme.fill2, 8)
+        .padding(.leading, -10)
+        .padding(.vertical, -4)
+        .frame(maxWidth: .infinity)
     }
 }

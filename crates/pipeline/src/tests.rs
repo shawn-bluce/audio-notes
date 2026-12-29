@@ -1866,3 +1866,162 @@ fn events_only_on_the_mac_that_ran_the_stage() {
     assert_eq!(a2.run_due(), 0);
     assert!(drain(&rx_a2).is_empty());
 }
+
+// ----- recognize and summarize in one go -----
+
+#[test]
+fn run_both_summarizes_after_recognition() {
+    let (_tmp, mac) = one_mac();
+    let id = mac.add_recording();
+    mac.asr.push_query(Ok(speech()));
+    mac.p
+        .run_both(&id, " 周会 ", SummaryTemplate::Memo)
+        .unwrap();
+    assert_eq!(mac.job(&id).summary.state, StageState::Queued);
+    assert_eq!(mac.rec(&id).meta.summary_context, "周会");
+    // Only the recognition runs; the summary waits for it.
+    assert_eq!(mac.p.run_due(), 1);
+    mac.clock.advance(TimeDelta::seconds(3));
+    assert_eq!(mac.p.run_due(), 1);
+    assert_eq!(mac.llm.count(), 0);
+    let job = mac.job(&id);
+    assert_eq!(job.transcription.state, StageState::Done);
+    assert_eq!(job.summary.state, StageState::Running);
+    assert_eq!(mac.p.run_due(), 1);
+    assert_eq!(mac.job(&id).summary.state, StageState::Done);
+    assert_eq!(mac.llm.last_template(), Some(SummaryTemplate::Memo));
+}
+
+#[test]
+fn run_both_drops_the_summary_when_there_is_nothing_to_summarize() {
+    let (_tmp, mac) = one_mac();
+    let silent = QueryOutcome::Silent { raw: json!({}) };
+    for outcome in [Ok(silent), Err(auth_err())] {
+        let id = mac.add_recording();
+        mac.asr.push_query(outcome);
+        mac.p.run_both(&id, "", SummaryTemplate::Meeting).unwrap();
+        mac.p.run_due();
+        mac.clock.advance(TimeDelta::seconds(3));
+        mac.p.run_due();
+        assert_eq!(mac.p.run_due(), 0);
+        assert_eq!(mac.job(&id).summary, Stage::default());
+        // Nothing keeps it from being tried again.
+        assert!(mac.p.check_transcription(&mac.rec(&id)).is_ok());
+    }
+    let id = mac.add_recording();
+    mac.asr.push_submit(Err(auth_err()));
+    mac.p.run_both(&id, "", SummaryTemplate::Meeting).unwrap();
+    mac.p.run_due();
+    assert_eq!(mac.job(&id).summary, Stage::default());
+    assert_eq!(mac.llm.count(), 0);
+}
+
+#[test]
+fn run_both_needs_both_keys() {
+    let (_tmp, mac) = one_mac();
+    let id = mac.add_recording();
+    mac.keys.set(Some("asr-key"), None);
+    let e = mac.p.run_both(&id, "", SummaryTemplate::Meeting);
+    assert!(e.unwrap_err().contains("DeepSeek"));
+    mac.keys.set(None, Some("llm-key"));
+    let e = mac.p.run_both(&id, "", SummaryTemplate::Meeting);
+    assert!(e.unwrap_err().contains("豆包"));
+    assert_eq!(mac.job(&id), JobFile::default());
+}
+
+// ----- the queue -----
+
+fn progress(mac: &Mac) -> Option<(usize, usize)> {
+    mac.p.queue_progress().map(|q| (q.current, q.total))
+}
+
+#[test]
+fn queue_recognizes_one_at_a_time() {
+    let (_tmp, mac) = one_mac();
+    let recognized = mac.add_recording();
+    mac.transcribe(&recognized, speech());
+    let ids: Vec<_> = (0..3).map(|_| mac.add_recording()).collect();
+    assert_eq!(progress(&mac), None);
+    assert_eq!(mac.p.queue_transcriptions(), Ok(3));
+    let state = |id: &String| mac.job(id).transcription.state;
+    let count = |s: StageState| ids.iter().filter(|id| state(id) == s).count();
+    assert_eq!(count(StageState::Queued), 3);
+    let submits = mac.asr.count("submit");
+
+    // The first fails for good: the next one starts all the same.
+    mac.asr.push_submit(Err(auth_err()));
+    mac.p.run_due();
+    assert_eq!(count(StageState::Failed), 1);
+    assert_eq!(count(StageState::Queued), 2);
+    mac.p.run_due();
+    assert_eq!(mac.asr.count("submit"), submits + 2);
+    assert_eq!(count(StageState::Running), 1);
+    assert_eq!(progress(&mac), Some((2, 3)));
+    // Waiting ones do not lose their place to a restart, and are kept alive.
+    mac.clock.advance(TimeDelta::minutes(6));
+    mac.asr.push_query(Ok(speech()));
+    mac.p.run_due();
+    assert_eq!(count(StageState::Done), 1);
+    let waiting = ids
+        .iter()
+        .find(|id| state(id) == StageState::Queued)
+        .unwrap();
+    assert_eq!(
+        mac.job(waiting).transcription.heartbeat_at,
+        Some(mac.p.now())
+    );
+    mac.p.run_due();
+    assert_eq!(progress(&mac), Some((3, 3)));
+    mac.clock.advance(TimeDelta::seconds(3));
+    mac.asr.push_query(Ok(speech()));
+    mac.p.run_due();
+    assert_eq!(count(StageState::Done), 2);
+    assert_eq!(progress(&mac), None);
+    // Failed ones are not tried again by themselves.
+    assert!(mac.p.queue_transcriptions().is_err());
+}
+
+#[test]
+fn queue_waits_for_a_recognition_started_by_hand() {
+    let (_tmp, mac) = one_mac();
+    let (a, b) = (mac.add_recording(), mac.add_recording());
+    mac.p.run_transcription(&a).unwrap();
+    assert_eq!(mac.p.queue_transcriptions(), Ok(1));
+    mac.p.run_due();
+    assert_eq!(mac.job(&b).transcription.state, StageState::Queued);
+    assert_eq!(mac.asr.count("submit"), 1);
+}
+
+#[test]
+fn cancel_takes_back_only_what_waits() {
+    let (_tmp, mac) = one_mac();
+    let ids: Vec<_> = (0..3).map(|_| mac.add_recording()).collect();
+    mac.p.queue_transcriptions().unwrap();
+    mac.p.run_due();
+    mac.p.cancel_queued();
+    let states: Vec<_> = ids
+        .iter()
+        .map(|id| mac.job(id).transcription.state)
+        .collect();
+    let count = |s| states.iter().filter(|x| **x == s).count();
+    assert_eq!(count(StageState::Running), 1);
+    assert_eq!(count(StageState::Idle), 2);
+    assert_eq!(progress(&mac), Some((1, 1)));
+}
+
+#[test]
+fn queue_survives_a_restart() {
+    let (tmp, mac) = one_mac();
+    for _ in 0..2 {
+        mac.add_recording();
+    }
+    mac.p.queue_transcriptions().unwrap();
+    let again = Mac::open(tmp.path(), me(), mac.clock.clone());
+    assert_eq!(progress(&again), Some((1, 2)));
+    again.p.run_due();
+    assert_eq!(again.asr.count("submit"), 1);
+    // Not this Mac's queue.
+    let other = Mac::open(tmp.path(), device("other", "另一台"), mac.clock.clone());
+    assert_eq!(progress(&other), None);
+    assert_eq!(other.p.run_due(), 0);
+}

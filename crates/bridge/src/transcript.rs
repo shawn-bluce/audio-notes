@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
-use an_core::TranscriptView;
+use an_core::{Suggester, TranscriptView};
 use an_store::Recording;
 
+use crate::views::{RichPart, rich};
 use crate::{AppError, AppResult};
 
 /// One visible sentence. Positions used by [`Transcript`]'s methods are
@@ -23,6 +24,9 @@ pub struct SentenceInfo {
     pub label: String,
     pub color_index: u32,
     pub text: String,
+    /// `text` split at words that probably should be a hotword; empty when
+    /// there are none.
+    pub parts: Vec<RichPart>,
     /// The user corrected this sentence.
     pub edited: bool,
     /// The speaker differs from the previous sentence's.
@@ -66,13 +70,15 @@ pub struct NameCheck {
 pub struct Transcript {
     run_id: String,
     view: TranscriptView,
+    suggester: Suggester,
 }
 
 impl Transcript {
-    pub(crate) fn of(rec: &Recording) -> Option<Arc<Transcript>> {
+    pub(crate) fn of(rec: &Recording, suggester: Suggester) -> Option<Arc<Transcript>> {
         Some(Arc::new(Transcript {
             run_id: rec.transcript.as_ref()?.run_id.clone(),
             view: rec.transcript_view()?,
+            suggester,
         }))
     }
 
@@ -111,6 +117,9 @@ impl Transcript {
                 label: self.view.label(&s.speaker).unwrap_or_default(),
                 color_index: self.view.color_index(&s.speaker).unwrap_or(0) as u32,
                 text: s.text.clone(),
+                parts: Some(rich(&s.text, &self.suggester))
+                    .filter(|p| p.iter().any(|p| p.fix.is_some()))
+                    .unwrap_or_default(),
                 edited: s.edited,
                 turn_start: s.turn_start,
             })

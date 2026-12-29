@@ -392,3 +392,81 @@ fn update_settings_reads_disk_state() {
     assert!(s.auto_transcribe);
     assert_eq!(s.effort, "high");
 }
+
+#[test]
+fn fixes_apply_on_read_and_leave_files_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = open(tmp.path(), "A");
+    let id = lib
+        .create_recording(&audio_file(tmp.path()), "m4a", meta("和祁燕开会"), false)
+        .unwrap();
+    set_done_transcription(&lib, &id, "r1");
+    lib.transaction(&id, |t| {
+        let mut tr = lib.read_transcript_file(&id)?.unwrap();
+        tr.utterances[0].text = "祁燕说可以。".into();
+        t.write_transcript(&tr)?;
+        let mut j = t.read_job()?;
+        j.summary.state = StageState::Done;
+        j.summary.run_id = "s1".into();
+        t.write_job(&j)?;
+        t.write_summary(&SummaryFile {
+            summary: an_core::Summary {
+                summary: "祁燕同意了。".into(),
+                ..Default::default()
+            },
+            transcript_run: "r1".into(),
+            run_id: "s1".into(),
+            ..Default::default()
+        })
+    })
+    .unwrap();
+    let transcript = lib.paths().recording(&id).join("transcript.json");
+    let before = std::fs::read(&transcript).unwrap();
+    let shown = || {
+        let r = lib.get(&id).unwrap();
+        [
+            r.meta.title.clone(),
+            r.transcript_view().unwrap().plain_text(),
+            r.summary.as_ref().unwrap().summary.summary.clone(),
+        ]
+    };
+    lib.update_edits(&id, |e| {
+        e.fixes.insert("祁燕".into(), "祁砚".into());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(shown(), ["和祁砚开会", "祁砚说可以。", "祁砚同意了。"]);
+    // A title the user typed is theirs.
+    lib.update_meta(&id, |m| {
+        assert_eq!(m.title, "和祁燕开会");
+        m.title_manual = true;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(shown()[0], "和祁燕开会");
+    lib.update_edits(&id, |e| {
+        e.fixes.clear();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(shown(), ["和祁燕开会", "祁燕说可以。", "祁燕同意了。"]);
+    assert_eq!(std::fs::read(&transcript).unwrap(), before);
+}
+
+#[test]
+fn untitled_until_named() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = open(tmp.path(), "A");
+    let mut m = meta("x");
+    m.title = an_store::time_title(&m.created_at);
+    let id = lib
+        .create_recording(&audio_file(tmp.path()), "m4a", m, false)
+        .unwrap();
+    assert!(lib.get(&id).unwrap().is_untitled());
+    lib.update_meta(&id, |m| {
+        m.title = "周会".into();
+        Ok(())
+    })
+    .unwrap();
+    assert!(!lib.get(&id).unwrap().is_untitled());
+}

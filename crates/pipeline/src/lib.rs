@@ -19,12 +19,12 @@ pub mod rules;
 mod services;
 
 pub use engine::{
-    ASR_MAX_PROCESSING, ASR_RETRY_DELAYS, LLM_RETRY_DELAYS, Pipeline, StageEnd, StageEvent,
-    StageKind, poll_interval,
+    ASR_MAX_PROCESSING, ASR_RETRY_DELAYS, LLM_RETRY_DELAYS, Pipeline, QueueProgress, StageEnd,
+    StageEvent, StageKind, poll_interval,
 };
 pub use rules::{
     HEARTBEAT_EVERY, HEARTBEAT_STALE, StageView, check_summary, check_transcription, has_text,
-    stage_view,
+    never_transcribed, stage_view,
 };
 pub use services::{
     AsrService, Clock, DeepSeekLlm, DoubaoAsr, Keys, LlmService, Services, SystemClock,

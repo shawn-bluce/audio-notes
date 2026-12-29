@@ -3,13 +3,14 @@
 //!
 //! Layout: an H1 title; a facts list (recording time with weekday,
 //! duration, source, tags, background note; missing ones omitted); with a
-//! summary, an "AI 总结" section (paragraphs, then the attention,
+//! summary, an "AI 总结" section (paragraphs under their headings, then the attention,
 //! conclusions, action items -- task-list items with the user's own first --
 //! and key points sections, titled as the summary's template names them, and
 //! "由 <模型> 按「<模板>」模板生成"); with
 //! a successful transcription, a "识别结果" section with a new paragraph,
 //! headed `**[m:ss] 标签**`, at every change of speaker.
 
+use std::collections::BTreeSet;
 use std::fmt::Write;
 
 use chrono::{DateTime, FixedOffset};
@@ -38,6 +39,8 @@ pub struct ExportNote<'a> {
     /// The finished summary, the model that wrote it and the template it
     /// was written with.
     pub summary: Option<(&'a Summary, &'a str, SummaryTemplate)>,
+    /// Indexes of the action items the user checked off.
+    pub done: &'a BTreeSet<usize>,
     /// `Some` when speech recognition succeeded (possibly with no speech).
     pub transcript: Option<&'a TranscriptView>,
 }
@@ -67,18 +70,25 @@ pub fn markdown(n: &ExportNote<'_>) -> String {
     if let Some((s, model, template)) = n.summary {
         let labels = template.labels();
         b.push_str("\n## AI 总结\n");
-        let text = s.summary.trim();
-        if !text.is_empty() {
-            b.push('\n');
-            b.push_str(text);
-            b.push('\n');
+        let sections = s.sections();
+        if sections.iter().all(|(heading, _)| heading.is_none()) {
+            let text = s.summary.trim();
+            if !text.is_empty() {
+                let _ = write!(b, "\n{text}\n");
+            }
+        } else {
+            for (heading, text) in sections {
+                let heading = one_line(heading.unwrap_or_default());
+                let _ = write!(b, "\n### {heading}\n\n{text}\n");
+            }
         }
         list(&mut b, labels.attention, &s.attention);
         list(&mut b, labels.conclusions, &s.conclusions);
         if !s.action_items.is_empty() {
             let _ = write!(b, "\n### {}\n\n", labels.actions);
-            for a in s.action_items_mine_first() {
-                let _ = write!(b, "- [ ] {}", one_line(&a.task));
+            for (i, a) in s.action_items_mine_first() {
+                let check = if n.done.contains(&i) { 'x' } else { ' ' };
+                let _ = write!(b, "- [{check}] {}", one_line(&a.task));
                 let mut meta = Vec::new();
                 if a.mine {
                     meta.push("我的".to_owned());
@@ -200,8 +210,42 @@ mod tests {
             tags: &[],
             context: "",
             summary: None,
+            done: const { &BTreeSet::new() },
             transcript: None,
         }
+    }
+
+    #[test]
+    fn headings_and_checked_items() {
+        let summary = Summary {
+            summary: "讨论了排期。\n\n定了日期。".into(),
+            headings: vec!["排期".into(), "日期".into()],
+            action_items: vec![
+                ActionItem {
+                    task: "压测".into(),
+                    ..Default::default()
+                },
+                ActionItem {
+                    task: "写方案".into(),
+                    mine: true,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let done = BTreeSet::from([1]);
+        let got = markdown(&ExportNote {
+            summary: Some((&summary, "", SummaryTemplate::Meeting)),
+            done: &done,
+            ..bare("t")
+        });
+        assert!(
+            got.ends_with(
+                "\n## AI 总结\n\n### 排期\n\n讨论了排期。\n\n### 日期\n\n定了日期。\n\n\
+                 ### 待办\n\n- [x] 写方案（我的）\n- [ ] 压测\n"
+            ),
+            "{got}"
+        );
     }
 
     // Ported from Go TestMarkdownFull; the source line follows the spec
@@ -219,6 +263,7 @@ mod tests {
                     owner: "蔺骁".into(),
                     due: "周一前".into(),
                     mine: false,
+                    ..Default::default()
                 },
                 // Padded: still the user, so no owner line.
                 ActionItem {
@@ -226,6 +271,7 @@ mod tests {
                     owner: " 你 ".into(),
                     due: "周五（11 月 6 日）".into(),
                     mine: true,
+                    ..Default::default()
                 },
             ],
             ..Default::default()

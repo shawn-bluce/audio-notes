@@ -132,6 +132,7 @@ impl App {
                 summary: Summary {
                     title: "AI 标题".into(),
                     summary: "第一段\n\n第二段".into(),
+                    headings: vec![],
                     key_points: vec!["预算".into()],
                     conclusions: vec![],
                     action_items: vec![
@@ -140,12 +141,14 @@ impl App {
                             owner: "老张".into(),
                             due: "周五".into(),
                             mine: false,
+                            ..Default::default()
                         },
                         ActionItem {
                             task: "出方案".into(),
                             owner: "你".into(),
                             due: String::new(),
                             mine: true,
+                            ..Default::default()
                         },
                     ],
                     attention: vec!["周五前给方案".into()],
@@ -238,17 +241,22 @@ fn rows_and_detail() {
     let d = a.detail(&id);
     assert!(d.can_edit);
     assert_eq!(d.facts.len(), 3);
-    assert_eq!(d.transcription.tone, Tone::Good);
-    assert_eq!(d.transcription.button, "重跑");
-    assert_eq!(d.summarization.button, "重新总结");
+    assert!(d.facts[0].starts_with("今天 "), "{:?}", d.facts);
+    assert_eq!(d.transcription_action.label, "重新识别");
+    assert_eq!(d.summary_action.label, "重新总结");
+    assert_eq!((row.group.as_str(), &row.when), ("今天", &d.facts[0]));
     let s = d.summary.unwrap();
-    assert_eq!(s.title.as_deref(), Some("AI 标题"));
-    assert_eq!(s.paragraphs, ["第一段", "第二段"]);
-    assert_eq!(s.attention_label, "需要追问");
-    assert_eq!(s.actions[0].task, "出方案");
-    assert_eq!(s.actions[0].meta, "");
-    assert_eq!(s.actions[1].meta, "负责人：老张  ·  截止：周五");
-    assert_eq!(s.footer, "由 m 按「访谈」模板生成");
+    // No headings: one section with both paragraphs.
+    assert_eq!(s.paragraphs.len(), 1);
+    assert_eq!(s.paragraphs[0].name, "概述");
+    assert_eq!(s.paragraphs[0].items.len(), 2);
+    assert_eq!(s.attention.name, "需要追问");
+    assert_eq!((s.mine.len(), s.others.len()), (1, 1));
+    assert_eq!(s.mine[0].task[0].text, "出方案");
+    assert_eq!((s.mine[0].meta.as_str(), s.mine[0].index), ("", 1));
+    assert_eq!(s.mine[0].at_ms, None);
+    assert_eq!(s.others[0].meta, "负责人：老张  ·  截止：周五");
+    assert_eq!(s.footer, "由 m 按「访谈」模板生成，AI 起的标题：AI 标题");
     assert!(a.core.recording("nope".into()).is_none());
 }
 
@@ -258,9 +266,10 @@ fn copied_summary_uses_the_sections_on_screen() {
     let id = a.add("周会");
     assert_eq!(
         a.core.summary_text(id).unwrap(),
-        "AI 标题\n\n第一段\n\n第二段\n\n需要追问\n- 周五前给方案\n\n\
-         后续跟进\n- 出方案（我的）\n- 报价（负责人：老张，截止：周五）\n\n\
-         关键发现\n- 预算\n\n由 m 按「访谈」模板生成\n"
+        "周会\n\n后续跟进\n- [ ] 出方案\n\n需要追问\n- 周五前给方案\n\n\
+         概述\n第一段\n第二段\n\n\
+         别人要做的\n- [ ] 报价（负责人：老张，截止：周五）\n\n\
+         关键发现\n- 预算\n\n由 m 按「访谈」模板生成，AI 起的标题：AI 标题\n"
     );
 }
 
@@ -272,9 +281,8 @@ fn missing_key_disables_the_stage_with_a_reason() {
         a.core.set_api_key(KeyKind::Asr, " ".into()).unwrap(),
         "已清除 豆包语音识别 API Key"
     );
-    let t = a.detail(&id).transcription;
-    assert!(!t.button_enabled && !t.note_is_error);
-    assert!(t.note.unwrap().contains("API Key"));
+    let t = a.detail(&id).transcription_action;
+    assert!(!t.enabled && t.reason.unwrap().contains("API Key"));
     assert!(a.core.run_transcription(id).is_err());
     a.core.set_api_key(KeyKind::Asr, "k".into()).unwrap();
     assert_eq!(a.core.api_key(KeyKind::Asr), "k");
@@ -407,6 +415,10 @@ fn search_hits() {
     assert!(hits[0].snippets.iter().all(|s| marked(s) == ["预算"]));
     let hits = a.core.search("再见".into()).unwrap();
     assert!(hits[0].show_transcript);
+    // Found by a tag, which the title of the result does not show.
+    assert_eq!(a.core.search("周会".into()).unwrap()[0].fields, "标题");
+    a.core.add_tag(id, "季度".into()).unwrap();
+    assert_eq!(a.core.search("季度".into()).unwrap()[0].fields, "标签");
     let all: String = hits[0].snippets[0]
         .iter()
         .map(|p| p.text.as_str())
@@ -458,6 +470,207 @@ fn settings_and_hotwords() {
 }
 
 #[test]
+fn hotwords_one_by_one() {
+    let a = app();
+    assert_eq!(a.core.add_hotwords("鲲穹\r\n\r\nFox\n鲲穹".into()), Ok(2));
+    assert_eq!(a.core.add_hotwords(" 祁砚 \nfox".into()), Ok(1));
+    assert_eq!(a.core.hotwords(), ["祁砚", "鲲穹", "Fox"]);
+    let look = |q: &str| a.core.hotword_lookup(q.into());
+    assert_eq!(look("").info, "3 个热词");
+    assert_eq!((look("").matches.len(), look("").can_add), (3, false));
+    assert_eq!(look("FOX").info, "已经有这个词了");
+    assert_eq!(look("鲲").info, "找到 1 个相近的，按回车添加“鲲”");
+    assert!(look("鲲").can_add && look("鲲").matches == ["鲲穹"]);
+    assert_eq!(look("栖梧").info, "没有这个词，按回车添加");
+    assert!(!look(&"长".repeat(51)).can_add);
+
+    let at = a.core.remove_hotword("鲲穹".into()).unwrap();
+    assert_eq!(a.core.hotwords(), ["祁砚", "Fox"]);
+    a.core.restore_hotword("鲲穹".into(), at).unwrap();
+    a.core.restore_hotword("鲲穹".into(), at).unwrap();
+    assert_eq!(a.core.hotwords(), ["祁砚", "鲲穹", "Fox"]);
+}
+
+#[test]
+fn misheard_hotwords_are_marked_and_fixed_everywhere() {
+    let a = app();
+    let id = a.add("和预蒜有关");
+    a.core.add_hotwords("预算会\n同意\n方案".into()).unwrap();
+    // The library's words are written right, so nothing is marked.
+    let marked = |id: &str| -> Vec<String> {
+        let sentences = a.transcript(id).sentences();
+        let parts = sentences.iter().flat_map(|s| &s.parts);
+        parts.filter_map(|p| p.fix.clone()).collect()
+    };
+    assert!(marked(&id).is_empty());
+    a.core.save_hotwords("瑜算\n童意".into()).unwrap();
+    assert_eq!(marked(&id), ["瑜算", "童意"]);
+    let s = a.transcript(&id).sentences();
+    let texts: Vec<_> = s[0].parts.iter().map(|p| p.text.as_str()).collect();
+    assert_eq!(texts, ["预算", "偏紧。"]);
+    assert!(s[2].parts.is_empty());
+
+    let run = || "run1".to_string();
+    a.core
+        .fix_word(id.clone(), run(), "预算".into(), "瑜算".into())
+        .unwrap();
+    let d = a.detail(&id);
+    assert_eq!(marked(&id), ["童意"]);
+    assert_eq!(d.summary.unwrap().key_points.items[0][0].text, "瑜算");
+    assert_eq!(d.fixes.len(), 1);
+    assert!(
+        a.core
+            .markdown(id.clone())
+            .unwrap()
+            .text
+            .contains("瑜算偏紧")
+    );
+    assert_eq!(a.core.search("瑜算".into()).unwrap().len(), 1);
+    // Saving a sentence as shown is not a correction of its own.
+    a.core
+        .set_sentence(id.clone(), run(), 0, "瑜算偏紧。".into())
+        .unwrap();
+    assert!(!a.transcript(&id).sentences()[0].edited);
+    let stale = a
+        .core
+        .fix_word(id.clone(), "old".into(), "a".into(), "b".into());
+    assert!(reason(stale).contains("转写已经更新"));
+
+    a.core.undo_fix(id.clone(), run(), "预算".into()).unwrap();
+    assert_eq!(a.transcript(&id).sentences()[0].text, "预算偏紧。");
+    assert!(a.detail(&id).fixes.is_empty());
+}
+
+#[test]
+fn todos_can_be_checked_and_know_where_they_were_said() {
+    let a = app();
+    let id = a.add("周会");
+    a.lib()
+        .transaction(&id, |t| {
+            let mut s = (**a.lib().get(&id).unwrap().summary.as_ref().unwrap()).clone();
+            s.summary.headings = vec!["预算".into(), "时间".into()];
+            s.summary.action_items[0].at = "0:04".into();
+            // Later than the recording is long.
+            s.summary.action_items[1].at = "9:00".into();
+            t.write_summary(&s)
+        })
+        .unwrap();
+    let s = a.detail(&id).summary.unwrap();
+    let names: Vec<_> = s.paragraphs.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["预算", "时间"]);
+    assert_eq!(
+        (s.others[0].at_ms, s.others[0].time.as_str()),
+        (Some(4000), "0:04")
+    );
+    assert_eq!((s.mine[0].at_ms, s.mine[0].time.as_str()), (None, ""));
+
+    assert!(!s.mine[0].done);
+    let todo = |on| {
+        a.core
+            .set_todo(id.clone(), s.run.clone(), s.mine[0].index, on)
+    };
+    todo(true).unwrap();
+    let now = a.detail(&id).summary.unwrap();
+    assert!(now.mine[0].done && !now.others[0].done);
+    assert!(
+        a.core
+            .markdown(id.clone())
+            .unwrap()
+            .text
+            .contains("- [x] 出方案")
+    );
+    todo(false).unwrap();
+    assert!(!a.detail(&id).summary.unwrap().mine[0].done);
+}
+
+/// A recording that was only saved.
+fn add_raw(a: &App) -> String {
+    let audio = a.dir.path().join("raw.m4a");
+    std::fs::write(&audio, b"audio").unwrap();
+    let at = chrono::Local::now().fixed_offset();
+    let meta = Meta {
+        title: an_store::time_title(&at),
+        created_at: at,
+        duration_ms: 1000,
+        ..Default::default()
+    };
+    a.lib()
+        .create_recording(&audio, "m4a", meta, false)
+        .unwrap()
+}
+
+#[test]
+fn progress_of_a_new_recording() {
+    let a = app();
+    let id = add_raw(&a);
+    let d = a.detail(&id);
+    assert!(d.title.starts_with("今天 ") && d.title.ends_with(" 的录音"));
+    let row = &a.core.recordings()[0];
+    assert_eq!(row.when, "今天");
+    assert_eq!(row.status.as_ref().unwrap().text, "未识别");
+    // Leaving the title field without a change does not name it.
+    a.core.rename(id.clone(), d.title.clone()).unwrap();
+    assert!(a.lib().get(&id).unwrap().is_untitled());
+
+    let states = |p: &ProgressInfo| p.steps.iter().map(|s| s.state.clone()).collect::<Vec<_>>();
+    let p = d.progress;
+    assert_eq!(states(&p), ["已完成", "未开始", "未开始"]);
+    assert_eq!(
+        (p.button.as_str(), p.next),
+        ("识别并总结", NextStep::RecognizeAndSummarize)
+    );
+    assert!(p.button_enabled && !p.busy && p.note.is_none());
+    a.core.set_api_key(KeyKind::DeepSeek, "".into()).unwrap();
+    let p = a.detail(&id).progress;
+    assert_eq!(
+        (p.button.as_str(), p.next),
+        ("开始识别", NextStep::Recognize)
+    );
+    assert!(p.note.unwrap().contains("只识别"));
+
+    // Recognized, not summarized: the transcript is there, the summary is next.
+    let done = a.add("周会");
+    a.lib()
+        .transaction(&done, |t| {
+            let mut job = t.read_job()?;
+            job.summary = Stage {
+                state: StageState::Failed,
+                error: "余额不足".into(),
+                ..Default::default()
+            };
+            t.write_job(&job)
+        })
+        .unwrap();
+    a.core.set_api_key(KeyKind::DeepSeek, "k".into()).unwrap();
+    let d = a.detail(&done);
+    assert!(d.transcript.is_some() && d.summary.is_none());
+    let p = d.progress;
+    assert_eq!(states(&p), ["已完成", "已完成", "总结失败"]);
+    assert_eq!((p.button.as_str(), p.next), ("重试", NextStep::Summarize));
+    assert_eq!(
+        (p.note.as_deref(), p.note_is_error),
+        (Some("余额不足"), true)
+    );
+}
+
+#[test]
+fn the_queue_is_counted_and_reported() {
+    let a = app();
+    assert_eq!(a.core.queue(), None);
+    assert!(a.core.recognize_all().is_err());
+    a.add("周会");
+    assert_eq!(a.core.queue(), None);
+    add_raw(&a);
+    let q = a.core.queue().unwrap();
+    assert_eq!(
+        (q.text.as_str(), q.can_start, q.can_stop),
+        ("1 条未识别", true, false)
+    );
+    a.core.set_api_key(KeyKind::Asr, "".into()).unwrap();
+    assert!(reason(a.core.recognize_all()).contains("API Key"));
+}
+
+#[test]
 fn stage_end_becomes_a_notice_with_the_current_title() {
     let a = app();
     let id = a.add("周会");
@@ -500,14 +713,11 @@ fn stranded_audio_is_recovered_when_the_library_opens() {
     a.open();
     let rows = a.core.recordings();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].title, "录音 2026-11-06 14:30");
+    assert_eq!(rows[0].title, "14:30 的录音");
     assert!(!m4a.exists());
     assert!(!a.core.has_unsaved_audio());
     assert!(a.detail(&rows[0].id).facts.contains(&"已恢复".to_string()));
-    assert_eq!(
-        a.events.notices(),
-        ["已恢复上次中断的录音：录音 2026-11-06 14:30"]
-    );
+    assert_eq!(a.events.notices(), ["已恢复上次中断的录音"]);
 }
 
 #[test]

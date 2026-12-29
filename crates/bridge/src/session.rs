@@ -40,6 +40,7 @@ pub struct LiveStatus {
     pub mic: f32,
     /// 0..1
     pub system: f32,
+    pub paused: bool,
 }
 
 /// A channel stays digitally silent: a privacy permission is probably missing.
@@ -136,6 +137,7 @@ impl AppCore {
             elapsed_ms: h.elapsed().as_millis() as u64,
             mic: h.levels.mic(),
             system: h.levels.system(),
+            paused: h.is_paused(),
         })
     }
 
@@ -158,6 +160,18 @@ impl AppCore {
             RecorderState::Recording => self.inner.stop_recording(),
             RecorderState::Stopping => {}
         }
+    }
+
+    /// Pauses the recording, or continues it. Nothing happens unless one is
+    /// running. Returns at once.
+    pub fn toggle_pause(&self) {
+        let Some(handle) = lock(&self.inner.session).handle.clone() else {
+            return;
+        };
+        if let Some(h) = lock(&handle).as_ref() {
+            h.set_paused(!h.is_paused());
+        }
+        self.inner.emit(AppEvent::Recorder);
     }
 
     /// Recording, or a recording is still being saved.
@@ -291,6 +305,8 @@ impl Inner {
     fn probe_system_audio(&self, levels: &Levels, session: &SharedHandle) {
         std::thread::sleep(PROBE_DELAY);
         let heard = || levels.system_signal_frames() > 0;
+        // While paused the tap hears nothing, which says nothing.
+        let paused = || lock(session).as_ref().is_none_or(|h| h.is_paused());
         let mut result = SystemProbe::Heard;
         if !heard() {
             if !lock(&self.session).is_session(session) {
@@ -299,11 +315,15 @@ impl Inner {
             match crate::probe::play_chime(&self.local_dir) {
                 Ok(()) => {
                     let deadline = Instant::now() + PROBE_GRACE;
-                    while !heard() && Instant::now() < deadline {
+                    while !heard() && !paused() && Instant::now() < deadline {
                         std::thread::sleep(Duration::from_millis(100));
                     }
                     if !heard() {
-                        result = SystemProbe::NotHeard;
+                        result = if paused() {
+                            SystemProbe::Unavailable
+                        } else {
+                            SystemProbe::NotHeard
+                        };
                     }
                 }
                 Err(e) => {
@@ -424,15 +444,14 @@ impl Inner {
         match self.ready() {
             Ok((lib, pipeline)) => {
                 let meta = meta_for_saved(&saved);
-                let title = meta.title.clone();
                 match lib.create_recording(&saved.m4a_path, "m4a", meta, true) {
                     Ok(id) => {
                         let what = if saved.recovered {
                             "已恢复上次中断的录音"
                         } else {
-                            "录音已保存"
+                            "录音已保存到列表"
                         };
-                        self.notice(NoticeKind::Success, format!("{what}：{title}"));
+                        self.notice(NoticeKind::Success, what);
                         pipeline.on_recording_added(&id);
                     }
                     Err(e) => self.notice(
@@ -509,7 +528,7 @@ fn import_one(lib: &Library, path: &Path) -> Result<String, String> {
 /// Library metadata for a finished recording.
 fn meta_for_saved(saved: &Saved) -> Meta {
     Meta {
-        title: format!("录音 {}", saved.started_at.format("%Y-%m-%d %H:%M")),
+        title: an_store::time_title(&saved.started_at),
         created_at: saved.started_at.fixed_offset(),
         duration_ms: saved.duration_ms,
         source: Source::Recorded,

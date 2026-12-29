@@ -9,7 +9,7 @@ A macOS menu bar app for recording online meetings, transcribing them and writin
 - **AI tools.** A read-only MCP server lets Claude Code and similar tools list, search and read your recordings, summaries and transcripts.
 - **Sync.** Data is plain files in iCloud Drive, shared across several Macs. There is no server and no database.
 
-The interface is SwiftUI; everything else (recording, library, pipeline, API clients) is Rust, connected through UniFFI. The design is in `openspec/changes/macos-audio-notes-app/`, `openspec/changes/swiftui-app/` and `openspec/changes/mcp-server/`, and the development conventions are in `CLAUDE.md`.
+The interface is SwiftUI; everything else (recording, library, pipeline, API clients) is Rust, connected through UniFFI. The design is in `openspec/changes/macos-audio-notes-app/`, `openspec/changes/swiftui-app/`, `openspec/changes/mcp-server/` and `openspec/changes/ui-redesign/`, and the development conventions are in `CLAUDE.md`.
 
 ## Install
 
@@ -40,40 +40,44 @@ Notes:
 ### First launch
 
 1. Open the app. The menu bar shows a waveform icon and the main window opens.
-2. Go to **设置** (Settings: the gear at the bottom right of the sidebar, or ⌘,) and enter the Doubao speech API Key and the DeepSeek API Key. They are stored in this Mac's keychain (service `dev.audionotes.app`), never in iCloud. Each Mac needs its own keys.
+2. Go to **设置** (Settings: the sliders at the bottom right of the sidebar, or ⌘,) and enter the Doubao speech API Key and the DeepSeek API Key. They are stored in this Mac's keychain (service `dev.audionotes.app`), never in iCloud. Each Mac needs its own keys.
 3. Click the red record button for the first time and allow both permissions:
    - **Microphone.**
    - **Screen & System Audio Recording.** Choose "仅系统录音" (System Audio Recording Only).
 
    When a recording starts, the app plays a short, quiet chime. If the recording does not pick up the chime, the System Audio Recording permission is probably missing. If the microphone delivers pure digital silence for 5 seconds, the Microphone permission is probably missing. In either case the app shows a warning bar with a button that opens System Settings. A quiet system channel alone (you are recording a voice memo, or the meeting has not started) does not trigger a warning.
 4. In Settings you can turn on "保存或导入后自动语音识别" (auto-transcribe after save or import) and "识别完成后自动 AI 总结" (auto-summarize after transcription). These run only on the Mac that recorded or imported the recording.
-5. **Notifications.** The first time you start a transcription or a summary (or turn on an automation switch), macOS asks whether AudioNotes may send notifications. Allow it to get notified when a transcription or summary finishes or fails. Settings → 通知 shows the current permission and opens System Settings, where you can also turn notifications off.
+5. **Notifications.** The first time you start a transcription or a summary (or turn on an automation switch), macOS asks whether AudioNotes may send notifications. Allow it to get notified when a transcription or summary finishes or fails. Settings → 这台 Mac shows the current permission and opens System Settings, where you can also turn notifications off.
 
 ## How to use
 
 | Action | How |
 | --- | --- |
-| Start or stop recording | Menu bar → 开始/停止录音, the red button at the bottom of the sidebar, or ⌘⇧R |
-| Import audio | The `+` button at the top of the sidebar, ⌘O, or drag files into the window. Accepts m4a, aac, mp3, wav, ogg/opus, amr and spx up to 500 MB |
-| Search | ⌘K. Every term must match. Scoring: title 3, summary 2, transcript 1 |
+| Record | Menu bar → 开始/结束录音, the red button at the bottom of the sidebar, or ⌘⇧R. Pause and continue: the button next to the time, the menu bar, or ⌘⇧P; the paused time is not in the file |
+| Import audio | The `+` button above the search field, ⌘O, or drag files into the window. Accepts m4a, aac, mp3, wav, ogg/opus, amr and spx up to 500 MB |
+| Search | ⌘K. Every term must match. Scoring: title 3, summary 2, transcript 1. The tag icon in the search field filters by tag |
 | Rename | Click the title, type, and press Enter. A title you set by hand is never overwritten by the AI |
-| Right-click menu | Right-click a recording in the list: 重命名, 开始/重新识别, 生成/重新总结, 删除 |
-| Proofread | Transcript tab → a speaker's ⌄ button (or right-click) → 重命名 / 这是我 / 还原; hover a sentence and click the pencil (or right-click it) to edit it (leave it empty to delete). Click a sentence to play from there |
+| The list | ↑ ↓ to move, space to play. Right-click a recording: 重命名, 开始/重新识别, 生成/重新总结, 删除. ⌃⌘S hides the list; while recording, the controls move to the top left |
+| Proofread | 转写 → the ⌄ on a speaker: name, 标记为我, 还原. Point at a sentence and click the pencil to edit it: saved when you click elsewhere, Esc cancels, empty deletes the sentence. Click a time to play from there |
 | Merge speakers | Name a speaker like an existing one (e.g. a second 小明): the app asks whether to merge them into one person. 还原 on a speaker clears its name, "我" and merges; 全部还原 restores every speaker to the recognized result (sentence edits stay) |
-| One speaker's sentences | Click a speaker (chip or the name above a turn): the others fade, the player shows their sentences as marks on the timeline, with 上一句 / 下一句 and "只播放 TA 的话" to skip everyone else |
-| Summarize | Click 生成总结. Pick a template, optionally add a background note (participants, project, terms), and press ⌘↩ to start |
-| Export | The share icon at the top right of the detail view saves a `.md` file |
-| Hotwords | The book icon at the bottom left of the sidebar. One per line; ⌘S to save. Shared by all your Macs |
+| One speaker's sentences | Click a speaker: only their sentences are shown, and marked on the timeline, with 上一句 / 下一句 and 只播放 TA 说的. Click again for everybody |
+| Recognize and summarize | On a new recording choose a template, add a background note if it helps (participants, project, terms), and click 识别并总结. Later: 重新识别 / 重新总结. 全部识别 above the list recognizes all recordings that never were, one after another; 停止 cancels those that have not started |
+| Export | The share button at the top right: a `.md` file, or the share sheet |
+| Hotwords | 设置 → 热词. Type to find or add (paste several lines to add several), × deletes, 批量编辑 edits all as text. Shared by all your Macs |
+| To-dos | Tick them off in the summary; the time next to one plays what was said. Done is remembered until the summary is written again |
+| Misheard names | Text that sounds like a hotword but is written differently has a wavy line. Click it to correct it everywhere in the recording, title and summary included. 还原 below the summary undoes it |
 
 When you quit while recording, the app asks first and saves the recording before quitting.
 
 ### Summary templates
 
-The summary dialog offers four templates. Each one changes how the AI writes the note and what the summary sections are called; the note always addresses you as "你".
+There are four templates. Each one changes how the AI writes the note and what the summary sections are called; the note always addresses you as "你".
 
-| Template | For | Sections after the paragraphs |
+A summary starts with your to-dos and what deserves your attention; then the paragraphs, each with a heading; then the rest.
+
+| Template | For | Names of the sections |
 | --- | --- | --- |
-| 会议 (default) | Meetings, calls, 1:1s. The original prompt | 值得你关注 · 重要结论 · 待办 · 要点 |
+| 会议 (default) | Meetings, calls, 1:1s | 值得你关注 · 重要结论 · 待办 · 要点 |
 | 语音备忘 | Your own dictated thoughts, reviews and plans | 还没想清楚的 · 已经想清楚的 · 下一步 · 主要想法 |
 | 访谈 | Job interviews (strengths and concerns), user interviews, research | 需要追问 · 评估与判断 · 后续跟进 · 关键发现 |
 | 课程分享 | Lectures, trainings, tech talks, podcasts | 对你的启发 · 核心观点 · 可以去做 · 知识点 |
@@ -141,14 +145,18 @@ AUDIO_NOTES_DEV_KEYS=1 AN_APPEARANCE=light AN_SNAPSHOT_DIR=/tmp/snaps AN_SCRIPT=
 ```
 
 Available steps (`macos/Sources/AudioNotes/Dev/DevScript.swift`):
-- `snap:NAME` (also writes `NAME-sheet.png` when a dialog is open), `state` (prints what the app is showing), `wait:MS`
-- `select:N`, `tab:summary|transcript`, `page:hotwords|settings|recordings`, `search:TEXT`, `focussearch`
-- `play`, `playfrom:N`, `seek:MS`
-- `record` (toggles recording), `import:a|b`
-- `tag:X`, `rename:X`, `editsentence:N|TEXT`, `exportmd`, `hotwords:a\nb`, `savehotwords`, `auto:on|off`
-- `dialog:summary|delete|asr`, `press:BUTTON` (in an alert), `key:esc|return|cmd-return`
+- `snap:NAME` (also writes `NAME-sheet.png` or `NAME-popover.png` when one is open), `state` (prints what the app is showing), `wait:MS`
+- `select:N`, `tab:summary|transcript`, `page:hotwords|settings|recordings`, `search:TEXT`, `focussearch`, `filter:TAG`, `sidebar:on|off`, `size:W,H`, `fullscreen`
+- `play`, `playfrom:N`, `seek:MS`, `speed`
+- `record`, `pause` (both toggle), `import:a|b`
+- `tag:X`, `rename:X`, `editsentence:N|TEXT`, `exportmd`, `auto:on|off`
+- `todo:N`, `fix:WRONG|RIGHT`, `undo` (what the message at the bottom offers)
+- `hotwordquery:TEXT`, `addhotwords:a\nb`, `removehotword:X`, `bulk:a\nb` (without text only opens the editor)
+- `dialog:summary|delete|asr`, `press:BUTTON` (in an alert), `key:esc|space|up|down|return|cmd-return`
 - `speaker:N` (focus the N-th speaker, from 1), `speakername:N|NAME` (a duplicate name opens the merge question), `speakerme:N`, `speakerstep:next|prev`, `speakeronly:on|off`, `speakerreset:N|all`
+- `template:ID`, `next` (the button under the progress), `all`, `stopall` (the queue)
 - `runasr`, `runsummary:TEMPLATE|CONTEXT` (start a stage on the selected recording)
+- `type:TEXT` (pastes into the field that has the cursor, without using the clipboard)
 - `click:X,Y`, `rclick:X,Y` (window points from the top left; the first click on an inactive window may only activate it, so run `activate` before)
 - `stage-end:summary|transcript` (pretend a stage ended, to check the "being viewed" rule), `notify-status`
 - `menubar`, `menus`, `bench` (times re-reading and drawing), `open`, `close`, `quit`
@@ -184,15 +192,16 @@ DEEPSEEK_API_KEY=… SUMMARY_TEMPLATE=memo SUMMARY_INPUT=input.txt cargo run -p 
 
 The following have been verified with the SwiftUI app:
 - **Tests and lint:** all Rust tests pass; clippy and swift-format report nothing.
-- **Interface:** every page, dialog and editing operation was driven by script on a scratch library, in light and dark appearance; also with 3000 recordings and a 5000-sentence transcript.
-- **Recording (bundled app):** start, menu bar timer and levels, a device change while recording, stop and save, quit while recording, and recovery after `kill -9`. The permissions granted to the previous version still applied.
+- **Interface:** every page, dialog and editing operation was driven by script on a scratch library, in light and dark appearance; also with 1500 recordings and a 5000-sentence transcript, at the minimum window size and in full screen.
+- **Recording (bundled app):** pause and continue with the redesigned window. With the first SwiftUI version: start, menu bar timer and levels, a device change while recording, stop and save, quit while recording, and recovery after `kill -9`. The permissions granted to the previous version still applied.
 - **Signing:** the designated requirement is the same as that of the GPUI version.
 
-Verified earlier, in code that has not changed since: one real call each to Doubao and DeepSeek, and downloading an evicted iCloud file.
+Verified earlier: one real call each to Doubao and DeepSeek (since then the summary prompt also asks for headings and the times of to-dos), and downloading an evicted iCloud file.
 
 The MCP server is tested by starting the real program and talking to it over stdio, with both the old and the new MCP handshake. A 1.6 GB library (1000 one-hour recordings) takes about 2 s on the first call and well under a second after that.
 
 Still to be checked by hand: see the unchecked items in `openspec/changes/*/tasks.md`. They are:
+- one real summary, to see that headings and times come out right;
 - dragging files into the window, and real notifications (delivery and click-through);
 - lid close and sleep while recording;
 - separating two speakers in a real conversation;

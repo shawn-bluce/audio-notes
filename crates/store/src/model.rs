@@ -2,9 +2,9 @@
 //! between Macs through iCloud, so every field is optional on read (unknown or
 //! missing fields fall back to defaults) and names must stay stable.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use an_core::{Summary, SummaryTemplate, Utterance};
+use an_core::{Fixes, Summary, SummaryTemplate, Utterance};
 use chrono::{DateTime, FixedOffset, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -81,9 +81,39 @@ pub struct EditsFile {
     /// Merged speaker id -> the speaker it counts as (see
     /// [`an_core::Speakers::merges`]).
     pub speaker_merges: BTreeMap<String, String>,
+    /// Misheard text -> the hotword it should be; applied to the transcript,
+    /// the summary and the AI's title whenever the recording is read.
+    pub fixes: Fixes,
+    pub todos: TodosDone,
+}
+
+/// Which to-dos of one summary the user checked off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct TodosDone {
+    /// The summary run the indexes belong to.
+    pub summary_run: String,
+    /// Indexes into the summary's `action_items`.
+    pub done: BTreeSet<usize>,
 }
 
 impl EditsFile {
+    /// Checks a to-do of summary run `run` on or off. Marks that belong to
+    /// another summary are dropped.
+    pub fn set_todo(&mut self, run: &str, index: usize, done: bool) {
+        if self.todos.summary_run != run {
+            self.todos = TodosDone {
+                summary_run: run.to_string(),
+                done: BTreeSet::new(),
+            };
+        }
+        if done {
+            self.todos.done.insert(index);
+        } else {
+            self.todos.done.remove(&index);
+        }
+    }
+
     pub fn speakers(&self) -> an_core::Speakers {
         an_core::Speakers {
             names: self.speaker_names.clone(),
@@ -308,6 +338,21 @@ mod tests {
         e.set_speakers(sp);
         assert!(e.speaker_names.is_empty() && e.me.is_empty() && e.speaker_merges.is_empty());
         assert_eq!(e.transcript_run, "r");
+    }
+
+    #[test]
+    fn todos_belong_to_one_summary() {
+        let mut e: EditsFile = serde_json::from_str(r#"{"transcript_run":"r"}"#).unwrap();
+        assert!(e.fixes.is_empty() && e.todos.done.is_empty());
+        e.set_todo("s1", 2, true);
+        e.set_todo("s1", 0, true);
+        e.set_todo("s1", 2, false);
+        assert_eq!(e.todos.done, BTreeSet::from([0]));
+        let back: EditsFile = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
+        assert_eq!(back, e);
+        e.set_todo("s2", 1, true);
+        assert_eq!(e.todos.done, BTreeSet::from([1]));
+        assert_eq!(e.todos.summary_run, "s2");
     }
 
     #[test]

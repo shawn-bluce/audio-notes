@@ -5,7 +5,7 @@ into one stereo M4A, transcribes it with Doubao (Volcengine) ASR, and writes an
 AI summary with DeepSeek. Data is plain files in iCloud Drive shared by several
 Macs; no database, no server. Planning artifacts live in
 `openspec/changes/` (proposal, specs, design, tasks): `macos-audio-notes-app` is the base, `swiftui-app`
-the move from GPUI to SwiftUI, `mcp-server` the read-only MCP server.
+the move from GPUI to SwiftUI, `mcp-server` the read-only MCP server, `ui-redesign` the current look.
 
 Replaces two older projects that are now behaviour references only:
 `~/Workstation/audio_record_cli` (arec, the recorder) and
@@ -21,7 +21,8 @@ crates/
                           RecordingHandle::{elapsed, stop}, RecEvent, Levels, Saved.
   core/      an-core      Pure logic, no IO: model types (Utterance, Summary, Speakers, Source),
                           validate, tags, transcript (TranscriptView: overrides, speaker
-                          numbering/labels), textfmt, search, export (Markdown), summary_input.
+                          numbering/labels), textfmt, search, export (Markdown), summary_input,
+                          fix (misheard hotwords, by pinyin), day (list dates and groups).
   store/     an-store     The iCloud library: paths, protocol v1 types, atomic writes, scan into
                           an in-memory index, conflict copies, FSEvents watcher, iCloud download,
                           import validation, device id. `LibraryReader` reads without changing anything.
@@ -60,9 +61,9 @@ recordings/<id>/  id = YYYYMMDD-HHMMSS-xxxxxx (local time + random), never renam
                   origin_device, recovered
   transcript.json run_id, utterances[{start_ms,end_ms,speaker,text}], text, raw
   edits.json      transcript_run, speaker_names{id:name}, me, overrides{index:text},
-                  speaker_merges{id:into_id}
+                  speaker_merges{id:into_id}, fixes{wrong:right}, todos{summary_run,done[]}
   summary.json    Summary fields (flattened) + model, transcript_run, run_id, created_at,
-                  template
+                  template; headings[] (one per paragraph), action_items[].at ("2:01")
   job.json        {transcription: Stage, summary: Stage}
                   Stage = state idle|queued|running|done|failed, error, run_id, holder
                   {device_id, device_name}, heartbeat_at, attempts, next_at, task_id, submitted_at
@@ -74,6 +75,10 @@ Summary templates are stored as ids (`meeting|memo|interview|lecture`, `an_core:
 summary was written with; drives its section labels). Missing/unknown ids mean `meeting`. These
 fields were added to v1 compatibly; an older build drops them when it rewrites the file, so
 upgrade every Mac together.
+
+`edits.fixes` (misheard hotwords the user corrected) are applied when a recording is read
+(`store::read_recording`: transcript, summary, automatic title); the files keep what was recognized.
+Every reader gets them, so nothing else may parse these files on its own.
 
 Rules that keep multi-Mac sync safe:
 - Every write is temp file + fsync + rename in the same dir (`store::atomic`). Writes never
@@ -122,7 +127,11 @@ through "start" flows without billed calls);
 - DeepSeek Responses API `POST /responses`, Bearer auth, `reasoning.effort`
   (none/low/high/max), `text.format: json_schema`. The Chinese instructions in
   `services/src/llm/prompt.rs` are copied verbatim from Go and production-proven: change them
-  deliberately, not casually. The note addresses the user as "你".
+  deliberately, not casually. What they do not cover (headings, `at`) is asked for in `LAYOUT`, appended to
+  every template. The note addresses the user as "你".
+- "全部识别" is a queue in the pipeline: one recognition at a time, started newest first (`queue_transcriptions`,
+  `start_next_queued`). "识别并总结" queues the summary behind the recognition; it is dropped when that fails.
+- Pausing a recording writes nothing: `Clock` leaves the paused time out and no silence is filled in.
 - Retries: ASR 10s/30s/2m/10m; LLM 10s/1m/5m. ASR polling 3s → 10s → 30s, give up at 6h.
 
 ## Build, test, run
@@ -155,9 +164,8 @@ through "start" flows without billed calls);
   the window never appears, only "starting" is logged, and the script times out. If a run hangs
   right after "starting", sample it (`sample <pid>`) and look for `keychain::KeyStore::load`. Kill
   only the PID you launched, and tell the user a Keychain prompt may still be on screen (deny it).
-- Seed audio is a sine tone, so `play` steps make sound on the user's speakers. Before testing
-  playback, copy a silent m4a over `target/dev-library/recordings/*/audio.m4a` (e.g. generate a
-  silent WAV and `afconvert -f m4af -d aac`).
+- Seed audio is silent, so `play` steps make no sound. Scripted clicks use window points: set `size:` first,
+  the window remembers its last size.
 - Permission check while recording: the mic channel all-zero for 5 s (recorder `Silent`) means
   no Microphone permission. A silent system channel is normal, so `probe_system_audio`
   plays a quiet start chime (`bridge/src/probe.rs`, via `afplay`) and warns only if
@@ -173,8 +181,14 @@ through "start" flows without billed calls);
 ## Conventions
 
 - UI text is Simplified Chinese only; follow the system light/dark appearance.
-- Look: system controls and semantic colors (`.secondary`, `.quaternary`, `Color.accentColor`); shared pieces
-  are in `Views/Style.swift`; icons are SF Symbols. Don't restyle standard controls.
+- Look: the user's own design (openspec `ui-redesign`). All colors are in `Views/Theme.swift` as dark/light
+  pairs, never elsewhere; buttons, segments, switches and fields are in `Views/Style.swift`; icons are SF
+  Symbols. Areas differ by background: no divider lines, no borders. Menus, alerts and popovers are the system's.
+- The window has an empty `NSToolbar` only to get a 52 pt title bar; the buttons there are SwiftUI views.
+- Scroll views get `overlayScroller()` on their content, or an always-visible bar shifts the columns.
+- `RichText` uses an `NSTextView` only for text with a misheard word (wavy line, tooltip, click). Its line
+  height must stay equal to `reading()`.
+- What a view reads from `AppCore` is not observed: pass in the `AppModel` property that changes with it.
 - Bridge: return data ready to show (Chinese labels, button states), so rules live in Rust once. `AppEvent`
   only says that something changed; `AppModel.reload` re-reads it and assigns only what differs.
 - Don't put `fixedSize(vertical:)` on wrapping text in the detail pane: at the minimum width it makes the
