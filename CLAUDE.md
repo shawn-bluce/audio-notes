@@ -22,7 +22,8 @@ crates/
   core/      an-core      Pure logic, no IO: model types (Utterance, Summary, Speakers, Source),
                           validate, tags, transcript (TranscriptView: overrides, speaker
                           numbering/labels), textfmt, search, export (Markdown), summary_input,
-                          fix (misheard hotwords, by pinyin), day (list dates and groups).
+                          fix (misheard hotwords, by pinyin), day (list dates and groups),
+                          api (models, efforts and audio formats the services accept; defined only there).
   store/     an-store     The iCloud library: paths, protocol v1 types, atomic writes, scan into
                           an in-memory index, conflict copies, FSEvents watcher, iCloud download,
                           import validation, device id. `LibraryReader` reads without changing anything.
@@ -142,6 +143,8 @@ through "start" flows without billed calls);
 - `scripts/build-app.sh [debug|release]` = cargo build -> Swift bindings -> swift build. Never run
   `swift build` by itself: it needs the library path and does not notice a changed Rust library.
 - UniFFI is 0.x: the generator (`crates/bindgen`) and `crates/bridge` must use the same version.
+- To run tests and `build-app.sh` at the same time, `export MACOSX_DEPLOYMENT_TARGET=14.2` for both: otherwise they
+  rebuild each other's crates and doctests fail with "can't find crate".
 - `make test` (all crates), `make lint`, `make dev` (debug app on scratch library),
   `make bundle` / `make install` (signed `dist/AudioNotes.app`). `bundle.sh` signs the MCP helper separately, without
   the app's entitlements: don't go back to `codesign --deep`. Sign with the self-signed

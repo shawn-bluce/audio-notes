@@ -19,7 +19,8 @@ use std::time::Duration;
 
 use an_core::summary_input::build_input;
 use an_core::{SummaryTemplate, TranscriptView, template, validate};
-use an_services::asr::QueryOutcome;
+use an_services::asr::{AsrError, QueryOutcome, Transcript};
+use an_services::llm::{LlmError, SummaryOutcome};
 use an_store::download::ensure_local;
 use an_store::{
     DeviceInfo, Holder, JobFile, Library, Recording, Stage, StageState, StoreError, SummaryFile,
@@ -545,14 +546,61 @@ enum Outcome {
     Submitted {
         task_id: String,
     },
-    SubmitError(an_services::asr::AsrError),
-    Polled(Result<QueryOutcome, an_services::asr::AsrError>),
+    SubmitError(AsrError),
+    Polled(Result<QueryOutcome, AsrError>),
     Summarized {
-        outcome: an_services::llm::SummaryOutcome,
+        outcome: SummaryOutcome,
         transcript_run: String,
         template: SummaryTemplate,
     },
-    SummaryError(an_services::llm::LlmError),
+    SummaryError(LlmError),
+}
+
+/// The step whose outcome is being committed, and how that ended its stage.
+struct Ending<'a> {
+    id: &'a str,
+    kind: StageKind,
+    run: &'a str,
+    /// The stage as it was when the step started.
+    task_id: &'a str,
+    attempts: u32,
+    now: DateTime<Utc>,
+    /// Set inside the commit when the stage reaches a final state; only to
+    /// be published when the commit actually happened.
+    end: Cell<Option<StageEnd>>,
+}
+
+impl Ending<'_> {
+    fn new(step: &Step, now: DateTime<Utc>) -> Ending<'_> {
+        let stage = step.stage().of(&step.rec.job);
+        Ending {
+            id: &step.rec.id,
+            kind: step.stage(),
+            run: &step.run_id,
+            task_id: &stage.task_id,
+            attempts: stage.attempts,
+            now,
+            end: Cell::new(None),
+        }
+    }
+
+    fn fail(&self, job: &mut JobFile, error: String) {
+        log::warn!("{:?} of {} failed: {error}", self.kind, self.id);
+        let s = self.kind.of_mut(job);
+        s.state = StageState::Failed;
+        s.error = error.clone();
+        s.next_at = None;
+        if self.kind == StageKind::Transcription {
+            drop_waiting_summary(job);
+        }
+        self.end.set(Some(StageEnd::Failed { error }));
+    }
+}
+
+fn set_done(s: &mut Stage) {
+    s.state = StageState::Done;
+    s.error.clear();
+    s.next_at = None;
 }
 
 impl Inner {
@@ -951,12 +999,10 @@ impl Inner {
     /// Commits `outcome`, then publishes a [`StageEvent`] if the commit put
     /// the stage into a final state.
     fn apply(&self, step: &Step, outcome: Outcome) -> Result<bool, StoreError> {
-        // Set by the commit closures where they end the stage; published
-        // only when the commit actually happened.
-        let ended: Cell<Option<StageEnd>> = Cell::new(None);
-        let r = self.commit_outcome(step, outcome, &ended);
+        let ending = Ending::new(step, self.now());
+        let r = self.commit_outcome(&ending, outcome);
         if let Ok(true) = r
-            && let Some(end) = ended.take()
+            && let Some(end) = ending.end.take()
         {
             self.emit(StageEvent {
                 id: step.rec.id.clone(),
@@ -975,182 +1021,167 @@ impl Inner {
             .retain(|tx| tx.try_send(ev.clone()).is_ok());
     }
 
-    fn commit_outcome(
-        &self,
-        step: &Step,
-        outcome: Outcome,
-        ended: &Cell<Option<StageEnd>>,
-    ) -> Result<bool, StoreError> {
-        let id = step.rec.id.as_str();
-        let kind = step.stage();
-        let run = step.run_id.as_str();
-        let now = self.now();
-        let fail = |msg: String| {
-            move |_: &Txn, job: &mut JobFile| {
-                log::warn!("{kind:?} of {id} failed: {msg}");
-                let s = kind.of_mut(job);
-                s.state = StageState::Failed;
-                s.error = msg.clone();
-                s.next_at = None;
-                if kind == StageKind::Transcription {
-                    drop_waiting_summary(job);
-                }
-                ended.set(Some(StageEnd::Failed { error: msg }));
-                Ok(())
-            }
-        };
+    fn commit_outcome(&self, c: &Ending, outcome: Outcome) -> Result<bool, StoreError> {
         match outcome {
-            Outcome::Fail(msg) => self.commit(id, kind, run, fail(msg)),
-            Outcome::Submitted { task_id } => self.commit(id, kind, run, |_, job| {
+            Outcome::Fail(msg) => self.fail(c, msg),
+            Outcome::Submitted { task_id } => self.commit(c.id, c.kind, c.run, |_, job| {
                 let s = &mut job.transcription;
                 s.task_id = task_id;
-                s.submitted_at = Some(now);
-                s.next_at = Some(now + poll_interval(TimeDelta::zero()));
+                s.submitted_at = Some(c.now);
+                s.next_at = Some(c.now + poll_interval(TimeDelta::zero()));
                 s.error.clear();
                 Ok(())
             }),
-            Outcome::SubmitError(e) => {
-                let attempts = step.rec.job.transcription.attempts as usize;
-                if e.is_retryable() && attempts < ASR_RETRY_DELAYS.len() {
-                    let delay = ASR_RETRY_DELAYS[attempts];
-                    log::warn!("transcription submit of {id} failed, retry in {delay}: {e}");
-                    self.commit(id, kind, run, |_, job| {
-                        let s = &mut job.transcription;
-                        s.attempts = s.attempts.max(attempts as u32) + 1;
-                        s.next_at = Some(now + delay);
-                        s.error = e.to_string();
-                        Ok(())
-                    })
-                } else {
-                    self.commit(id, kind, run, fail(e.to_string()))
-                }
+            Outcome::SubmitError(e) if e.is_retryable() => {
+                self.retry_or_fail(c, &ASR_RETRY_DELAYS, e.to_string())
             }
-            Outcome::Polled(result) => {
-                let task_id = step.rec.job.transcription.task_id.clone();
-                let pending = match &result {
-                    Ok(QueryOutcome::Pending) => Some(String::new()),
-                    Err(e) if e.is_retryable() => {
-                        log::warn!("transcription query of {id} failed, will poll again: {e}");
-                        Some(e.to_string())
-                    }
-                    _ => None,
+            Outcome::SubmitError(e) => self.fail(c, e.to_string()),
+            Outcome::Polled(Ok(QueryOutcome::Pending)) => self.poll_again(c, String::new()),
+            Outcome::Polled(Ok(QueryOutcome::Done(t))) => self.finish_transcription(c, t),
+            Outcome::Polled(Ok(QueryOutcome::Silent { raw })) => {
+                let nothing_said = Transcript {
+                    utterances: Vec::new(),
+                    text: String::new(),
+                    duration_ms: None,
+                    raw,
                 };
-                if let Some(err) = pending {
-                    return self.commit(id, kind, run, |_, job| {
-                        let s = &mut job.transcription;
-                        if s.task_id != task_id {
-                            return Ok(());
-                        }
-                        let elapsed = s.submitted_at.map_or(TimeDelta::zero(), |at| now - at);
-                        if elapsed > ASR_MAX_PROCESSING {
-                            log::warn!("transcription of {id} timed out");
-                            s.state = StageState::Failed;
-                            s.error = "识别超时：6 小时内没有完成".into();
-                            s.next_at = None;
-                            ended.set(Some(StageEnd::Failed {
-                                error: s.error.clone(),
-                            }));
-                            drop_waiting_summary(job);
-                        } else {
-                            s.next_at = Some(now + poll_interval(elapsed));
-                            s.error = err;
-                        }
-                        Ok(())
-                    });
-                }
-                let (utterances, text, raw, duration) = match result {
-                    Ok(QueryOutcome::Done(t)) => (t.utterances, t.text, t.raw, t.duration_ms),
-                    Ok(QueryOutcome::Silent { raw }) => (Vec::new(), String::new(), raw, None),
-                    Err(e) => return self.commit(id, kind, run, fail(e.to_string())),
-                    Ok(QueryOutcome::Pending) => unreachable!(),
-                };
-                self.commit(id, kind, run, |t, job| {
-                    if job.transcription.task_id != task_id {
-                        return Ok(());
-                    }
-                    let speech = utterances_have_text(&utterances);
-                    let n = utterances.len();
-                    t.write_transcript(&TranscriptFile {
-                        run_id: run.to_string(),
-                        utterances,
-                        text,
-                        raw,
-                    })?;
-                    let s = &mut job.transcription;
-                    s.state = StageState::Done;
-                    s.error.clear();
-                    s.next_at = None;
-                    log::info!("transcription of {id} done: {n} utterances");
-                    let mut meta = t.read_meta()?;
-                    if meta.duration_ms == 0
-                        && let Some(d) = duration.filter(|d| *d > 0)
-                    {
-                        meta.duration_ms = d as u64;
-                        t.write_meta(&meta)?;
-                    }
-                    let summary_started =
-                        self.summarize_next(id, &meta.origin_device, speech, job, now);
-                    ended.set(Some(StageEnd::TranscriptionDone {
-                        speech,
-                        summary_started,
-                    }));
-                    Ok(())
-                })
+                self.finish_transcription(c, nothing_said)
             }
+            Outcome::Polled(Err(e)) if e.is_retryable() => {
+                log::warn!(
+                    "transcription query of {} failed, will poll again: {e}",
+                    c.id
+                );
+                self.poll_again(c, e.to_string())
+            }
+            Outcome::Polled(Err(e)) => self.fail(c, e.to_string()),
             Outcome::Summarized {
                 outcome,
                 transcript_run,
                 template,
-            } => self
-                .commit(id, kind, run, |t, job| {
-                    if job.transcription.state != StageState::Done
-                        || job.transcription.run_id != transcript_run
-                    {
-                        log::info!("summary of {id} was for an old transcript; discarded");
-                        return Err(StoreError::Stale);
-                    }
-                    let title = retitle(&outcome.summary.title);
-                    t.write_summary(&SummaryFile {
-                        summary: outcome.summary,
-                        model: outcome.model,
-                        transcript_run,
-                        run_id: run.to_string(),
-                        created_at: Some(now),
-                        template: template.id().to_string(),
-                    })?;
-                    let mut meta = t.read_meta()?;
-                    if !meta.title_manual && !title.is_empty() && meta.title != title {
-                        meta.title = title;
-                        t.write_meta(&meta)?;
-                    }
-                    let s = &mut job.summary;
-                    s.state = StageState::Done;
-                    s.error.clear();
-                    s.next_at = None;
-                    log::info!("summary of {id} done ({})", template.id());
-                    ended.set(Some(StageEnd::SummaryDone));
-                    Ok(())
-                })
-                .or_else(|e| match e {
-                    StoreError::Stale => Ok(false),
-                    e => Err(e),
-                }),
-            Outcome::SummaryError(e) => {
-                let attempts = step.rec.job.summary.attempts as usize;
-                if e.is_retryable() && attempts < LLM_RETRY_DELAYS.len() {
-                    let delay = LLM_RETRY_DELAYS[attempts];
-                    log::warn!("summary of {id} failed, retry in {delay}: {e}");
-                    self.commit(id, kind, run, |_, job| {
-                        let s = &mut job.summary;
-                        s.attempts = s.attempts.max(attempts as u32) + 1;
-                        s.next_at = Some(now + delay);
-                        s.error = e.to_string();
-                        Ok(())
-                    })
-                } else {
-                    self.commit(id, kind, run, fail(e.to_string()))
-                }
+            } => self.finish_summary(c, outcome, transcript_run, template),
+            Outcome::SummaryError(e) if e.is_retryable() => {
+                self.retry_or_fail(c, &LLM_RETRY_DELAYS, e.to_string())
             }
+            Outcome::SummaryError(e) => self.fail(c, e.to_string()),
+        }
+    }
+
+    fn fail(&self, c: &Ending, error: String) -> Result<bool, StoreError> {
+        self.commit(c.id, c.kind, c.run, |_, job| {
+            c.fail(job, error);
+            Ok(())
+        })
+    }
+
+    /// Schedules the next attempt, unless `delays` are used up.
+    fn retry_or_fail(
+        &self,
+        c: &Ending,
+        delays: &[TimeDelta],
+        error: String,
+    ) -> Result<bool, StoreError> {
+        let attempts = c.attempts;
+        let Some(&delay) = delays.get(attempts as usize) else {
+            return self.fail(c, error);
+        };
+        log::warn!("{:?} of {} failed, retry in {delay}: {error}", c.kind, c.id);
+        self.commit(c.id, c.kind, c.run, |_, job| {
+            let s = c.kind.of_mut(job);
+            s.attempts = s.attempts.max(attempts) + 1;
+            s.next_at = Some(c.now + delay);
+            s.error = error;
+            Ok(())
+        })
+    }
+
+    /// The task is not finished, or (`error`) the query did not get through.
+    fn poll_again(&self, c: &Ending, error: String) -> Result<bool, StoreError> {
+        self.commit(c.id, c.kind, c.run, |_, job| {
+            let s = &mut job.transcription;
+            if s.task_id != c.task_id {
+                return Ok(());
+            }
+            let elapsed = s.submitted_at.map_or(TimeDelta::zero(), |at| c.now - at);
+            if elapsed > ASR_MAX_PROCESSING {
+                c.fail(job, "识别超时：6 小时内没有完成".into());
+            } else {
+                s.next_at = Some(c.now + poll_interval(elapsed));
+                s.error = error;
+            }
+            Ok(())
+        })
+    }
+
+    fn finish_transcription(&self, c: &Ending, result: Transcript) -> Result<bool, StoreError> {
+        self.commit(c.id, c.kind, c.run, |t, job| {
+            if job.transcription.task_id != c.task_id {
+                return Ok(());
+            }
+            let speech = utterances_have_text(&result.utterances);
+            let n = result.utterances.len();
+            t.write_transcript(&TranscriptFile {
+                run_id: c.run.to_string(),
+                utterances: result.utterances,
+                text: result.text,
+                raw: result.raw,
+            })?;
+            set_done(&mut job.transcription);
+            log::info!("transcription of {} done: {n} utterances", c.id);
+            let mut meta = t.read_meta()?;
+            if meta.duration_ms == 0
+                && let Some(d) = result.duration_ms.filter(|d| *d > 0)
+            {
+                meta.duration_ms = d as u64;
+                t.write_meta(&meta)?;
+            }
+            let summary_started =
+                self.summarize_next(c.id, &meta.origin_device, speech, job, c.now);
+            c.end.set(Some(StageEnd::TranscriptionDone {
+                speech,
+                summary_started,
+            }));
+            Ok(())
+        })
+    }
+
+    /// Writes the summary, unless the transcript was redone meanwhile.
+    fn finish_summary(
+        &self,
+        c: &Ending,
+        outcome: SummaryOutcome,
+        transcript_run: String,
+        template: SummaryTemplate,
+    ) -> Result<bool, StoreError> {
+        let r = self.commit(c.id, c.kind, c.run, |t, job| {
+            if job.transcription.state != StageState::Done
+                || job.transcription.run_id != transcript_run
+            {
+                log::info!("summary of {} was for an old transcript; discarded", c.id);
+                return Err(StoreError::Stale);
+            }
+            let title = retitle(&outcome.summary.title);
+            t.write_summary(&SummaryFile {
+                summary: outcome.summary,
+                model: outcome.model,
+                transcript_run,
+                run_id: c.run.to_string(),
+                created_at: Some(c.now),
+                template: template.id().to_string(),
+            })?;
+            let mut meta = t.read_meta()?;
+            if !meta.title_manual && !title.is_empty() && meta.title != title {
+                meta.title = title;
+                t.write_meta(&meta)?;
+            }
+            set_done(&mut job.summary);
+            log::info!("summary of {} done ({})", c.id, template.id());
+            c.end.set(Some(StageEnd::SummaryDone));
+            Ok(())
+        });
+        match r {
+            Err(StoreError::Stale) => Ok(false),
+            r => r,
         }
     }
 

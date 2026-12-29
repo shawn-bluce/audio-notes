@@ -601,59 +601,27 @@ pub(crate) fn read_recording(id: &str, dir: &Path, files: &[FileEntry]) -> Optio
             unknown_meta(id)
         }
     };
-    let mut job = JobFile::default();
-    match read_json::<JobFile>(&path_of(JOB)) {
-        Ok(j) => job = j.unwrap_or_default(),
-        Err(error) => corrupt.push(CorruptFile {
-            path: path_of(JOB),
-            error,
-        }),
-    }
+    let job: JobFile = read_or_note(path_of(JOB), &mut corrupt).unwrap_or_default();
+    // Files of another run do not belong to this transcript.
     let run = &job.transcription.run_id;
-    let transcript = match read_json::<TranscriptData>(&path_of(TRANSCRIPT)) {
-        Ok(Some(t)) if !run.is_empty() && t.run_id == *run => Some(Arc::new(t)),
-        Ok(_) => None,
-        Err(error) => {
-            corrupt.push(CorruptFile {
-                path: path_of(TRANSCRIPT),
-                error,
-            });
-            None
+    let current_run = |of: &str| !run.is_empty() && of == run;
+    let transcript = read_or_note(path_of(TRANSCRIPT), &mut corrupt)
+        .filter(|t: &TranscriptData| current_run(&t.run_id))
+        .map(Arc::new);
+    let edits = read_or_note(path_of(EDITS), &mut corrupt)
+        .filter(|e: &EditsFile| current_run(&e.transcript_run))
+        .unwrap_or_default();
+    let mut summary = read_or_note(path_of(SUMMARY), &mut corrupt)
+        .filter(|s: &SummaryFile| current_run(&s.transcript_run) && s.run_id == job.summary.run_id);
+    if !edits.fixes.is_empty() {
+        let fixed = |text: &str| an_core::fix::apply(text, &edits.fixes);
+        if !meta.title_manual {
+            meta.title = fixed(&meta.title);
         }
-    };
-    let edits = match read_json::<EditsFile>(&path_of(EDITS)) {
-        Ok(Some(e)) if !run.is_empty() && e.transcript_run == *run => e,
-        Ok(_) => EditsFile::default(),
-        Err(error) => {
-            corrupt.push(CorruptFile {
-                path: path_of(EDITS),
-                error,
-            });
-            EditsFile::default()
+        if let Some(s) = &mut summary {
+            s.summary.map_text(fixed);
         }
-    };
-    let fixed = |text: &str| an_core::fix::apply(text, &edits.fixes);
-    if !edits.fixes.is_empty() && !meta.title_manual {
-        meta.title = fixed(&meta.title);
     }
-    let summary = match read_json::<SummaryFile>(&path_of(SUMMARY)) {
-        Ok(Some(mut s))
-            if !run.is_empty() && s.transcript_run == *run && s.run_id == job.summary.run_id =>
-        {
-            if !edits.fixes.is_empty() {
-                s.summary.map_text(fixed);
-            }
-            Some(Arc::new(s))
-        }
-        Ok(_) => None,
-        Err(error) => {
-            corrupt.push(CorruptFile {
-                path: path_of(SUMMARY),
-                error,
-            });
-            None
-        }
-    };
     Some(Recording {
         id: id.to_string(),
         audio: find_audio(dir),
@@ -662,8 +630,19 @@ pub(crate) fn read_recording(id: &str, dir: &Path, files: &[FileEntry]) -> Optio
         job,
         transcript,
         edits,
-        summary,
+        summary: summary.map(Arc::new),
         corrupt,
+    })
+}
+
+/// Reads a file of a recording; one that exists but can't be read is noted.
+fn read_or_note<T: for<'de> Deserialize<'de>>(
+    path: PathBuf,
+    corrupt: &mut Vec<CorruptFile>,
+) -> Option<T> {
+    read_json(&path).unwrap_or_else(|error| {
+        corrupt.push(CorruptFile { path, error });
+        None
     })
 }
 
