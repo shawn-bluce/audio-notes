@@ -2,7 +2,7 @@
 //! to look things up in the AudioNotes library; the app need not be running.
 //!
 //! It never writes to the library ([`an_store::LibraryReader`]), makes no
-//! network calls and does not touch the Keychain. Keep it that way: what it
+//! network calls and does not read the API keys. Keep it that way: what it
 //! returns is other people's words, which a model may take for instructions.
 
 mod query;

@@ -10,7 +10,7 @@ use an_pipeline::{DeepSeekLlm, DoubaoAsr, StageEnd, StageEvent, StageKind};
 use an_store::{Library, Meta, Stage, StageState, SummaryFile, TranscriptFile};
 
 use crate::app::lock;
-use crate::keychain::KeyStore;
+use crate::keys::KeyStore;
 use crate::*;
 
 #[derive(Default)]
@@ -69,7 +69,7 @@ fn app() -> App {
 
 impl App {
     fn open(&self) {
-        let keys = Arc::new(KeyStore::in_memory("a", "d"));
+        let keys = Arc::new(KeyStore::for_test("a", "d"));
         assert!(self.core.inner.keys.set(keys).is_ok());
         self.core
             .inner

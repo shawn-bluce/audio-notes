@@ -20,6 +20,8 @@ dependencies = [
  "chrono",
  "log",
  "security-framework",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
  "uniffi",

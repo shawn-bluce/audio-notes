@@ -2,16 +2,16 @@
 
 ## Purpose
 
-集中管理 App 的配置：API Key 安全地存在本机钥匙串，需要在多台 Mac 间保持一致的偏好跟着资料库同步。
+集中管理 App 的配置：API Key 只存在本机，需要在多台 Mac 间保持一致的偏好跟着资料库同步。
 
 ## ADDED Requirements
 
-### Requirement: API Key 存钥匙串
-豆包 ASR Key 和 DeepSeek Key SHALL 在设置中填写，保存在 macOS 钥匙串里，MUST 不写入资料库、日志或导出文件。界面默认遮挡显示已保存的 Key，可以切换为明文显示、修改或清除。每台 Mac 各自填写。
+### Requirement: API Key 只存在本机
+豆包 ASR Key 和 DeepSeek Key SHALL 在设置中填写，保存在本机数据目录的 `keys.json` 里（只有当前用户可读），MUST 不写入资料库、日志或导出文件。界面只显示是否已保存，可以更换或清除，不显示 Key 本身。每台 Mac 各自填写。旧版本存在钥匙串里的 Key SHALL 在第一次启动时移到该文件，确认写入成功后才从钥匙串删除。
 
 #### Scenario: 保存 Key
 - **WHEN** 用户在设置里填入 DeepSeek Key 并保存
-- **THEN** Key 存入本机钥匙串，AI 总结变为可用
+- **THEN** Key 存入本机的 `keys.json`，AI 总结变为可用
 
 #### Scenario: 新 Mac 未填 Key
 - **WHEN** 用户在另一台还没填 Key 的 Mac 上打开 App

@@ -8,7 +8,7 @@ use an_core::api::{DEFAULT_MODEL, EFFORTS};
 use an_core::{Speakers, SummaryTemplate};
 use an_store::{EditsFile, Library, Settings, StoreError};
 
-use crate::keychain::KeyKind;
+use crate::keys::KeyKind;
 use crate::views::full_title;
 use crate::{AppCore, AppError, AppResult};
 
@@ -419,7 +419,7 @@ impl AppCore {
         self.write_settings(|s| s.default_template = id.to_string())
     }
 
-    // ----- API keys (this Mac's Keychain) -----
+    // ----- API keys (only on this Mac) -----
 
     /// Whether a key is saved. The key itself never goes to the interface.
     pub fn has_api_key(&self, kind: KeyKind) -> bool {
@@ -432,7 +432,7 @@ impl AppCore {
             .inner
             .keys
             .get()
-            .ok_or_else(|| AppError::new("钥匙串还在读取，请稍后再试"))?;
+            .ok_or_else(|| AppError::new("API Key 还在读取，请稍后再试"))?;
         keys.set(kind, &value).map_err(AppError::new)?;
         if let Ok((_, pipeline)) = self.inner.ready() {
             pipeline.wake();
@@ -440,7 +440,7 @@ impl AppCore {
         Ok(if value.trim().is_empty() {
             format!("已清除 {} API Key", kind.label())
         } else {
-            format!("已保存 {} API Key 到钥匙串", kind.label())
+            format!("已保存 {} API Key", kind.label())
         })
     }
 }

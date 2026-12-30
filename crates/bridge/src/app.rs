@@ -7,7 +7,7 @@ use std::time::Duration;
 use an_pipeline::{DeepSeekLlm, DoubaoAsr, Keys, Pipeline, Services, StageEvent};
 use an_store::{DeviceInfo, Library, LibraryEvent, LibraryPaths, Recording};
 
-use crate::keychain::{KeyKind, KeyStore};
+use crate::keys::{KeyKind, KeyStore};
 use crate::notify::{self, StageNotice};
 use crate::session::Session;
 use crate::{AppError, AppResult};
@@ -120,12 +120,12 @@ impl AppCore {
         AppCore::build(listener, an_store::paths::local_data_dir())
     }
 
-    /// Reads the API keys and opens the library in the background. Reading
-    /// keys may wait for a Keychain prompt, which must not block the UI.
+    /// Reads the API keys and opens the library in the background. The first
+    /// time, the keys may wait for a Keychain prompt (see [`crate::keys`]).
     pub fn start(&self) {
         let inner = self.inner.clone();
         spawn("app-start", move || {
-            let _ = inner.keys.set(Arc::new(KeyStore::load()));
+            let _ = inner.keys.set(Arc::new(KeyStore::load(&inner.local_dir)));
             let root = an_store::paths::default_library_root().map_err(|e| e.to_string());
             inner.open(root, services);
         });

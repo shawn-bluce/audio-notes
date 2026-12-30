@@ -40,7 +40,7 @@ Notes:
 ### First launch
 
 1. Open the app. The menu bar shows a waveform icon and the main window opens.
-2. Go to **设置** (Settings: the sliders at the bottom right of the sidebar, or ⌘,) and enter the Doubao speech API Key and the DeepSeek API Key. They are stored in this Mac's keychain (service `dev.audionotes.app`), never in iCloud. Each Mac needs its own keys.
+2. Go to **设置** (Settings: the sliders at the bottom right of the sidebar, or ⌘,) and enter the Doubao speech API Key and the DeepSeek API Key. They are stored on this Mac in `~/Library/Application Support/AudioNotes/keys.json`, as plain text that only your user account can read, never in iCloud. Keys that an older version saved in the keychain are moved there on the first start; macOS may ask for permission one last time. Each Mac needs its own keys.
 3. Click the red record button for the first time and allow both permissions:
    - **Microphone.**
    - **Screen & System Audio Recording.** Choose "仅系统录音" (System Audio Recording Only).
@@ -169,7 +169,7 @@ make bundle
 open -n -g dist/AudioNotes.app --env AUDIO_NOTES_LIBRARY=$PWD/target/dev-library --env AUDIO_NOTES_LOCAL=$PWD/target/dev-local --env AUDIO_NOTES_DEV_KEYS=1
 ```
 
-To run the real pipeline inside the debug app with keys from the environment (the Keychain is not touched): `AUDIO_NOTES_DEV_KEYS=1 ASR_API_KEY=… DEEPSEEK_API_KEY=… scripts/dev-run.sh`. Add `AUDIO_NOTES_API_BASE=http://127.0.0.1:9` to click through "start" flows with fake keys and no real calls.
+To run the real pipeline inside the debug app with keys from the environment (nothing is saved): `AUDIO_NOTES_DEV_KEYS=1 ASR_API_KEY=… DEEPSEEK_API_KEY=… scripts/dev-run.sh`. Add `AUDIO_NOTES_API_BASE=http://127.0.0.1:9` to click through "start" flows with fake keys and no real calls.
 
 System notifications need a bundle identifier, so they only work in the bundled app (`make install`). The debug binary writes `notification (disabled): …` to the log instead.
 

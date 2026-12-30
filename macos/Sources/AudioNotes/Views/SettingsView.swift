@@ -53,7 +53,7 @@ private struct GeneralSettings: View {
             }
             .disabled(app.libraryState != .ready)
 
-            Card("API Key，只存在这台 Mac 的钥匙串") {
+            Card("API Key，只存在这台 Mac 上") {
                 KeyRow(kind: .asr, name: "豆包语音识别")
                 KeyRow(kind: .deepSeek, name: "DeepSeek")
             }
@@ -243,7 +243,7 @@ private struct KeyRow: View {
             }
         }
         .onAppear(perform: load)
-        // The keys are read from the Keychain before the library opens.
+        // The keys are read before the library opens.
         .onChange(of: app.libraryState, load)
     }
 

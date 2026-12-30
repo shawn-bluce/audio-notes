@@ -15,7 +15,7 @@ uniffi::setup_scaffolding!("AudioNotesCore");
 
 mod app;
 mod edits;
-mod keychain;
+mod keys;
 mod logging;
 mod notify;
 mod probe;
@@ -28,7 +28,7 @@ mod tests;
 
 pub use app::{AppCore, AppEvent, AppListener, LibraryState, NoticeKind};
 pub use edits::{HotwordLookup, HotwordsCheck};
-pub use keychain::KeyKind;
+pub use keys::KeyKind;
 pub use notify::{NotifyTarget, StageNotice};
 pub use session::{LiveStatus, RecorderState, SilentWarning};
 pub use transcript::{NameCheck, SentenceInfo, SpeakerInfo, SpeakerProgress, Transcript};

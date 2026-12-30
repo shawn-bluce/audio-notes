@@ -3,6 +3,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -16,6 +17,15 @@ const TMP_MARK: &str = ".tmp-";
 /// exist; it is never created here, so a write into a deleted recording fails
 /// instead of resurrecting it.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_with_mode(path, bytes, 0o666) // less the umask, as usual
+}
+
+/// [`write_atomic`] for a file that only this user may read.
+pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_with_mode(path, bytes, 0o600)
+}
+
+fn write_with_mode(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))?;
@@ -26,7 +36,11 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let suffix: u32 = rand::thread_rng().r#gen();
     let tmp = dir.join(format!(".{name}{TMP_MARK}{suffix:08x}"));
     let result = (|| {
-        let mut f = File::options().write(true).create_new(true).open(&tmp)?;
+        let mut f = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);

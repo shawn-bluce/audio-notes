@@ -40,7 +40,7 @@ pub trait LlmService: Send + Sync {
     ) -> Result<SummaryOutcome, LlmError>;
 }
 
-/// The API keys. The app reads them from the macOS Keychain; they may change
+/// The API keys. The user enters them in the settings; they may change
 /// at any time, so they are asked for on every use. Empty counts as missing.
 pub trait Keys: Send + Sync {
     /// Volcengine (Doubao ASR) key.

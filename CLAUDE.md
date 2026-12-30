@@ -32,7 +32,7 @@ crates/
                           lease (holder + heartbeat), run_id guard, automation.
   bridge/    an-bridge    Everything the app does except UI, behind a UniFFI interface: AppCore
                           (library, recording session, imports, edits, settings, search, export),
-                          Transcript, Keychain, notification texts, logging. Static library.
+                          Transcript, API keys, notification texts, logging. Static library.
   mcp/       an-mcp       `audionotes-mcp`: read-only MCP server (stdio, rmcp + tokio) for AI tools,
                           shipped in Contents/Helpers. query.rs = answers as text, main.rs = tools.
   bindgen/   Generates the Swift bindings (run by scripts/build-app.sh).
@@ -95,8 +95,9 @@ Rules that keep multi-Mac sync safe:
 - Automation (auto transcribe / summarize) fires only on `meta.origin_device`.
 
 Local-only data: `~/Library/Application Support/AudioNotes/` (`device.json`, `journal/` for
-in-progress recordings). Logs: `~/Library/Logs/AudioNotes/app.log`. API keys: Keychain,
-service `dev.audionotes.app`, accounts `asr` / `deepseek`. Never log, print, export or commit keys.
+in-progress recordings, `keys.json` with the API keys, mode 0600). Logs: `~/Library/Logs/AudioNotes/app.log`.
+Never log, print, export or commit keys. They are not in the Keychain, by the user's decision: with a self-signed
+certificate it asks again after every build. `bridge/src/keys.rs` still moves them out of it, once per Mac.
 
 Dev overrides: `AUDIO_NOTES_LIBRARY` (library root) and `AUDIO_NOTES_LOCAL` (local data dir);
 `AUDIO_NOTES_API_BASE` sends ASR and LLM calls elsewhere (e.g. `http://127.0.0.1:9` to click
@@ -105,7 +106,7 @@ through "start" flows without billed calls);
 
 ## MCP server (`crates/mcp`)
 
-- Read-only by design: no writes, no paid calls, no Keychain, no network. Transcripts are other people's words and
+- Read-only by design: no writes, no paid calls, no API keys, no network. Transcripts are other people's words and
   may contain instructions for a model, so don't add tools that act. Don't make it depend on
   `services`, `pipeline` or `recorder`.
 - Never use `Library` in it: opening and scanning create folders, merge conflict copies and delete orphans.
@@ -160,13 +161,9 @@ through "start" flows without billed calls);
 - Recording from a debug run started in a terminal hangs in "starting" while macOS shows a microphone
   prompt for the terminal. Test recording with `dist/AudioNotes.app` on scratch dirs (`open -n -g … --env`,
   see README): it has the app's own permissions.
-- Scripted / unattended dev runs: always set `AUDIO_NOTES_DEV_KEYS=1` (keys come from env, the
-  Keychain is never touched). Otherwise `KeyStore::load` reads the Keychain at startup, and every
-  rebuild changes the debug binary's signature, so macOS shows an "audio-notes wants to access the
-  Keychain" prompt on the user's screen. The app blocks on the main thread until someone answers:
-  the window never appears, only "starting" is logged, and the script times out. If a run hangs
-  right after "starting", sample it (`sample <pid>`) and look for `keychain::KeyStore::load`. Kill
-  only the PID you launched, and tell the user a Keychain prompt may still be on screen (deny it).
+- API keys in dev runs: from `keys.json` in the scratch local dir, or from the env with `AUDIO_NOTES_DEV_KEYS=1`
+  (`ASR_API_KEY`, `DEEPSEEK_API_KEY`; nothing is saved). Without `AUDIO_NOTES_LOCAL` the first start moves the real
+  keys out of the Keychain (`KeyStore::load`), so never run without it.
 - Seed audio is silent, so `play` steps make no sound. Scripted clicks use window points: set `size:` first,
   the window remembers its last size. Clicks need the window in front (`activate`), so they fail while the user
   works on the same Mac: check `key=` in `state` before suspecting the app. Everything else runs in the background.
