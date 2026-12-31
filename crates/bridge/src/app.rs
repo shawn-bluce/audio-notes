@@ -5,12 +5,15 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use an_pipeline::{DeepSeekLlm, DoubaoAsr, Keys, Pipeline, Services, StageEvent};
-use an_store::{DeviceInfo, Library, LibraryEvent, LibraryPaths, Recording};
+use an_store::{DeviceInfo, InstanceLock, Library, LibraryEvent, LibraryPaths, Recording};
 
 use crate::keys::{KeyKind, KeyStore};
 use crate::notify::{self, StageNotice};
 use crate::session::Session;
 use crate::{AppError, AppResult};
+
+/// How long an app that is just quitting may take.
+const INSTANCE_PATIENCE: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum NoticeKind {
@@ -60,6 +63,8 @@ pub(crate) struct Inner {
     pub(crate) local_dir: PathBuf,
     pub(crate) keys: OnceLock<Arc<KeyStore>>,
     pub(crate) lib: Mutex<LibState>,
+    /// Held as long as this app runs.
+    instance: Mutex<Option<InstanceLock>>,
     pub(crate) session: Mutex<Session>,
     /// Signalled whenever unsaved audio may have become saved.
     pub(crate) saved: Condvar,
@@ -178,6 +183,7 @@ impl AppCore {
                 local_dir,
                 keys: OnceLock::new(),
                 lib: Mutex::new(LibState::Loading),
+                instance: Mutex::new(None),
                 session: Mutex::new(Session::default()),
                 saved: Condvar::new(),
             }),
@@ -220,6 +226,10 @@ impl Inner {
         services: impl FnOnce(Arc<KeyStore>) -> Services,
     ) {
         let opened = (|| {
+            let locked = InstanceLock::acquire(&self.local_dir, INSTANCE_PATIENCE)
+                .map_err(|e| format!("无法创建本机数据目录：{e}"))?
+                .ok_or("另一个 AudioNotes 正在运行。请用已经打开的那个，并退出这一个。")?;
+            *lock(&self.instance) = Some(locked);
             let device = DeviceInfo::load_or_create(&self.local_dir)
                 .map_err(|e| format!("无法创建本机数据目录：{e}"))?;
             Library::open(LibraryPaths::new(root?), device).map_err(|e| e.to_string())

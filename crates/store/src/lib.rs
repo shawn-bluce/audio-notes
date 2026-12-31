@@ -15,7 +15,7 @@ pub mod reader;
 pub mod stage;
 mod watch;
 
-pub use device::DeviceInfo;
+pub use device::{DeviceInfo, InstanceLock};
 pub use library::{
     CorruptFile, Library, LibraryEvent, Recording, StoreError, StoreResult, TranscriptData, Txn,
     time_title,

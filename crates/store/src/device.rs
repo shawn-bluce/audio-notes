@@ -1,8 +1,9 @@
 //! This Mac's identity: a random id persisted locally plus the computer name
 //! shown to other Macs ("正在 <设备名> 上进行").
 
-use std::fs;
+use std::fs::{self, File, TryLockError};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +38,32 @@ impl DeviceInfo {
         };
         write_json(&path, &info)?;
         Ok(info)
+    }
+}
+
+/// Held by the running app: a second one with the same local data would be
+/// the same device and run every stage again. Released when dropped, and by
+/// the system when the app ends in any way.
+#[derive(Debug)]
+pub struct InstanceLock {
+    _file: File,
+}
+
+impl InstanceLock {
+    /// None when another app still holds it after `patience`: one that is
+    /// just quitting needs a moment.
+    pub fn acquire(local_dir: &Path, patience: Duration) -> std::io::Result<Option<InstanceLock>> {
+        fs::create_dir_all(local_dir)?;
+        let file = File::create(local_dir.join("instance.lock"))?;
+        let deadline = Instant::now() + patience;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Some(InstanceLock { _file: file })),
+                Err(TryLockError::WouldBlock) if Instant::now() >= deadline => return Ok(None),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(100)),
+                Err(TryLockError::Error(e)) => return Err(e),
+            }
+        }
     }
 }
 

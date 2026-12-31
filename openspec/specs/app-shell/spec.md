@@ -44,3 +44,10 @@
 #### Scenario: 覆盖安装
 - **WHEN** 用户用 SwiftUI 版覆盖安装 GPUI 版
 - **THEN** 原有录音、设置、API Key 都可用，不需要重新授予麦克风和系统录音权限
+
+### Requirement: 一台 Mac 上只运行一个
+使用同一份本机数据的第二个 App MUST NOT 打开资料库，也不能录音，并 SHALL 说明另一个正在运行。正在退出的 App SHALL 有 3 秒时间让出。
+
+#### Scenario: 打开第二个
+- **WHEN** App 正在运行，用户又启动了一个（例如从另一个文件夹）
+- **THEN** 第二个显示“另一个 AudioNotes 正在运行”，不会重复提交识别

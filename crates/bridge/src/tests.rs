@@ -225,6 +225,19 @@ fn a_library_that_cannot_open_is_reported() {
 }
 
 #[test]
+fn a_second_app_on_the_same_data_does_nothing() {
+    let first = app();
+    let second = AppCore::build(Arc::new(Events::default()), first.dir.path().join("local"));
+    second
+        .inner
+        .open(Ok(first.dir.path().join("lib")), |_| unreachable!());
+    let LibraryState::Failed { reason } = second.library_state() else {
+        panic!("opened twice");
+    };
+    assert!(reason.contains("正在运行"), "{reason}");
+}
+
+#[test]
 fn rows_and_detail() {
     let a = app();
     let id = a.add("周会");
