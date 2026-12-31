@@ -9,7 +9,7 @@ A macOS menu bar app for recording online meetings, transcribing them and writin
 - **AI tools.** A read-only MCP server lets Claude Code and similar tools list, search and read your recordings, summaries and transcripts.
 - **Sync.** Data is plain files in iCloud Drive, shared across several Macs. There is no server and no database.
 
-The interface is SwiftUI; everything else (recording, library, pipeline, API clients) is Rust, connected through UniFFI. The design is in `openspec/changes/macos-audio-notes-app/`, `openspec/changes/swiftui-app/`, `openspec/changes/mcp-server/` and `openspec/changes/ui-redesign/`, and the development conventions are in `CLAUDE.md`.
+The interface is SwiftUI; everything else (recording, library, pipeline, API clients) is Rust, connected through UniFFI. The requirements are in `openspec/specs/`, the design of each step in `openspec/changes/archive/`, and the development conventions are in `CLAUDE.md`.
 
 ## Install
 
@@ -203,7 +203,7 @@ Verified earlier: one real call each to Doubao and DeepSeek (since then the summ
 
 The MCP server is tested by starting the real program and talking to it over stdio, with both the old and the new MCP handshake. A 1.6 GB library (1000 one-hour recordings) takes about 2 s on the first call and well under a second after that.
 
-Still to be checked by hand: see the unchecked items in `openspec/changes/*/tasks.md`. They are:
+Still to be checked by hand: see the unchecked items in `openspec/changes/archive/*/tasks.md`. They are:
 - one real summary, to see that headings and times come out right;
 - dragging files into the window, and real notifications (delivery and click-through);
 - lid close and sleep while recording;

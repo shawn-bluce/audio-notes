@@ -3,9 +3,10 @@
 macOS menu bar app (SwiftUI interface, Rust core) that records the microphone + system audio
 into one stereo M4A, transcribes it with Doubao (Volcengine) ASR, and writes an
 AI summary with DeepSeek. Data is plain files in iCloud Drive shared by several
-Macs; no database, no server. Planning artifacts live in
-`openspec/changes/` (proposal, specs, design, tasks): `macos-audio-notes-app` is the base, `swiftui-app`
-the move from GPUI to SwiftUI, `mcp-server` the read-only MCP server, `ui-redesign` the current look.
+Macs; no database, no server. What the app has to do is in `openspec/specs/` (keep it up to date with
+the code). How it got there is in `openspec/changes/archive/` (proposal, design, tasks): `macos-audio-notes-app`
+is the base, `swiftui-app` the move from GPUI to SwiftUI, `mcp-server` the read-only MCP server, `ui-redesign`
+the current look.
 
 Replaces two older projects that are now behaviour references only:
 `~/Workstation/audio_record_cli` (arec, the recorder) and
