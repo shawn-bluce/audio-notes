@@ -452,6 +452,64 @@ fn people_are_known_by_name() {
 }
 
 #[test]
+fn people_can_be_merged() {
+    let a = app();
+    let (one, two, busy) = (a.add("周会"), a.add("评审"), a.add("面试"));
+    let name = |id: &str, speaker: &str, name: &str| {
+        a.core
+            .name_speaker(id.into(), "run1".into(), speaker.into(), name.into())
+            .unwrap()
+    };
+    a.core.add_people("小李\nZhang".into()).unwrap();
+    name(&one, "1", "zhang");
+    name(&two, "1", "老张");
+    name(&two, "2", "Zhang");
+    let labels = |id: &str| -> Vec<_> {
+        let speakers = a.transcript(id).speakers();
+        speakers.into_iter().map(|s| s.label).collect()
+    };
+    let merge = |from: &str, into: &str| a.core.merge_people(from.into(), into.into());
+    let before = (a.core.people(), labels(&one), labels(&two));
+
+    let targets = a.core.merge_targets("zhang".into(), "lz".into());
+    assert_eq!(targets.len(), 1);
+    assert_eq!(a.core.merge_targets("zhang".into(), "".into()).len(), 2);
+    assert!(merge("Zhang", "zhang").is_err());
+
+    let done = merge("Zhang", "老张").unwrap();
+    assert_eq!(done.message(), "“Zhang”已合并到“老张”，改了 2 条录音");
+    assert_eq!(labels(&one)[0], "老张");
+    assert_eq!(labels(&two), ["老张", "说话人 3"]);
+    assert_eq!(a.lib().people(), ["小李"]);
+    assert_eq!(a.core.people().len(), 2);
+    a.core.undo_merge_people(done).unwrap();
+    assert_eq!((a.core.people(), labels(&one), labels(&two)), before);
+
+    // One being recognized again is left out, and the person stays.
+    name(&busy, "1", "Zhang");
+    a.lib()
+        .transaction(&busy, |t| {
+            let mut job = t.read_job()?;
+            job.transcription = Stage {
+                state: StageState::Running,
+                kept_run: "run1".into(),
+                holder: Some(an_store::Holder {
+                    device_id: a.lib().device().id.clone(),
+                    device_name: "x".into(),
+                }),
+                next_at: Some(chrono::Utc::now() + chrono::TimeDelta::hours(1)),
+                ..Default::default()
+            };
+            t.write_job(&job)
+        })
+        .unwrap();
+    let done = merge("Zhang", "老张").unwrap();
+    assert!(!done.is_complete());
+    assert!(done.message().contains("1 条没有改"), "{}", done.message());
+    assert_eq!(a.lib().people(), ["小李", "Zhang"]);
+}
+
+#[test]
 fn transcript_navigation() {
     let a = app();
     let id = a.add("周会");

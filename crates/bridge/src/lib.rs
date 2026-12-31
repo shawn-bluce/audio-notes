@@ -33,7 +33,9 @@ pub use app::{AppCore, AppEvent, AppListener, LibraryState, NoticeKind};
 pub use edits::{HotwordLookup, HotwordsCheck};
 pub use keys::KeyKind;
 pub use notify::{NotifyTarget, StageNotice};
-pub use people::{PeopleLookup, PeopleSuggestions, PersonInfo, PersonSuggestion, SpeakerMerge};
+pub use people::{
+    PeopleLookup, PeopleMerge, PeopleSuggestions, PersonInfo, PersonSuggestion, SpeakerMerge,
+};
 pub use session::{LiveStatus, RecorderState, SilentWarning};
 pub use transcript::{SentenceInfo, SpeakerInfo, SpeakerProgress, Transcript};
 pub use views::*;

@@ -110,6 +110,7 @@ enum DevScript {
         case "hotwordquery": app.hotwordQuery = arg
         case "personquery": app.personQuery = arg
         case "addpeople": app.addPeople(arg.replacing("\\n", with: "\n"))
+        case "mergeperson": app.mergingPerson = arg  // Opens the popover.
         case "removeperson": app.removePerson(arg)
         case "addhotwords": app.addHotwords(arg.replacing("\\n", with: "\n"))
         case "removehotword": app.removeHotword(arg)

@@ -38,6 +38,8 @@ final class AppModel {
     private(set) var settings: SettingsInfo
     private(set) var hotwords: [String] = []
     private(set) var people: [PersonInfo] = []
+    /// Whose merge popover is open.
+    var mergingPerson: String?
     /// Recordings waiting for recognition; nil when there are none.
     private(set) var queue: QueueInfo?
     private(set) var recorder = RecorderState.idle
@@ -453,6 +455,29 @@ final class AppModel {
             try $0.removePerson(name: name)
         } undo: {
             try $0.restorePerson(name: name, at: $1)
+        }
+    }
+
+    /// Asks before two people become one in every recording.
+    func askMergePeople(_ person: PersonInfo, into target: String) {
+        let name = person.name
+        let effect =
+            person.recordings > 0 ? "\(person.recordings) 条录音里的“\(name)”会改成“\(target)”，同时有两个人的录音里合成一位说话人。已有的总结不变。" : ""
+        confirmation = Confirmation(
+            title: "把“\(name)”合并到“\(target)”？",
+            message: effect + "以后参会人里只剩“\(target)”。", action: "合并"
+        ) { [self] in
+            Task {
+                do {
+                    let merge = try await inOrder { [core] in try core.mergePeople(from: name, into: target) }
+                    let undo = Notice.Action(title: "撤销") { [self] in
+                        write { try $0.undoMergePeople(merge: merge) }
+                    }
+                    show(merge.isComplete() ? .info : .error, merge.message(), action: undo)
+                } catch {
+                    show(.error, error.reason)
+                }
+            }
         }
     }
 

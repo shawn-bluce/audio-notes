@@ -79,6 +79,14 @@ pub struct MergeUndo {
     pub moved: Vec<String>,
 }
 
+/// How to take the renaming of a person in one recording back.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RenameUndo {
+    /// Speaker ids with their names before.
+    pub names: Vec<(String, String)>,
+    pub merges: Vec<MergeUndo>,
+}
+
 /// Per-sentence corrections: utterance index -> corrected text. An empty
 /// string means the sentence was deleted. The original utterances are never
 /// modified.
@@ -316,6 +324,45 @@ impl Speakers {
         }
     }
 
+    /// Everyone named `from` is now `into`, and one speaker with those who
+    /// already were. None when nobody is named `from`.
+    pub fn rename_person(&mut self, from: &str, into: &str) -> Option<RenameUndo> {
+        use crate::people::key;
+        let (old, new) = (key(from), key(into));
+        let named = |s: &Self, key_: &str| -> Vec<String> {
+            let is = |n: &str| key(n) == key_;
+            let ids = s.names.iter().filter(|(_, n)| is(n));
+            ids.map(|(id, _)| id.clone()).collect()
+        };
+        let from = named(self, &old);
+        if old == new || from.is_empty() {
+            return None;
+        }
+        let target = named(self, &new).into_iter().next();
+        let mut undo = RenameUndo::default();
+        for id in &from {
+            let before = self.names.insert(id.clone(), into.to_owned());
+            undo.names.push((id.clone(), before.unwrap_or_default()));
+        }
+        let target = target.unwrap_or_else(|| from[0].clone());
+        for id in &from {
+            undo.merges.extend(self.merge_undoably(id, &target));
+        }
+        Some(undo)
+    }
+
+    /// Takes [`Self::rename_person`] back. What was changed since then stays.
+    pub fn undo_rename(&mut self, undo: &RenameUndo, into: &str) {
+        for merge in undo.merges.iter().rev() {
+            self.undo_merge(merge);
+        }
+        for (id, before) in &undo.names {
+            if self.name(id) == Some(into) {
+                self.set_name(id, Some(before.clone()));
+            }
+        }
+    }
+
     /// Restores `speaker` (resolved) and everyone merged into it to what the
     /// ASR returned: no names, not "我", merges undone.
     pub fn reset(&mut self, speaker: &str) {
@@ -366,6 +413,28 @@ impl Speakers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_person_becomes_another_one() {
+        // Only the name changes, then with the other one present.
+        for names in [
+            &[("1", "zhang"), ("2", "小李")][..],
+            &[("1", "Zhang"), ("2", "老张"), ("3", "zhang")][..],
+        ] {
+            let mut s = speakers(names, Some("1"));
+            let before = s.clone();
+            let undo = s.rename_person("ZHANG", "老张").unwrap();
+            let left: Vec<_> = s.names.values().filter(|n| *n == "老张").collect();
+            assert_eq!(left.len(), 1);
+            assert!(s.is_me(s.resolve("1")));
+            assert_eq!(s.name(s.resolve("1")), Some("老张"));
+            assert_eq!(s.rename_person("zhang", "老张"), None);
+            s.undo_rename(&undo, "老张");
+            assert_eq!(s, before);
+        }
+        let mut s = speakers(&[("1", "fox")], None);
+        assert_eq!(s.rename_person("fox", "Fox"), None);
+    }
 
     #[test]
     fn a_merge_can_be_taken_back() {

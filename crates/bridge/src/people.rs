@@ -2,7 +2,8 @@
 //! same name is the same person.
 
 use an_core::people::{self, Match, Person};
-use an_core::validate;
+use an_core::{RenameUndo, validate};
+use std::sync::Arc;
 
 use crate::{AppCore, AppError, AppResult};
 
@@ -51,6 +52,38 @@ pub struct SpeakerMerge {
     pub name: Option<String>,
     pub was_me: bool,
     pub moved: Vec<String>,
+}
+
+/// One person was merged into another; needed to take it back.
+#[derive(uniffi::Object)]
+pub struct PeopleMerge {
+    from: String,
+    into: String,
+    /// Recording, transcription run and what changed there.
+    changed: Vec<(String, String, RenameUndo)>,
+    /// Recordings that could not be changed, with the reason.
+    failed: Vec<String>,
+    /// Where `from` was in the list of people added by hand.
+    listed_at: Option<usize>,
+}
+
+#[uniffi::export]
+impl PeopleMerge {
+    /// What to tell the user.
+    pub fn message(&self) -> String {
+        let mut text = format!("“{}”已合并到“{}”", self.from, self.into);
+        if !self.changed.is_empty() {
+            text += &format!("，改了 {} 条录音", self.changed.len());
+        }
+        if let Some(reason) = self.failed.first() {
+            text += &format!("；{} 条没有改：{reason}", self.failed.len());
+        }
+        text
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.failed.is_empty()
+    }
 }
 
 /// The best matches first; equally good ones stay in order.
@@ -168,6 +201,73 @@ impl AppCore {
             }
             Ok(())
         })
+    }
+
+    /// Whom `name` could be merged into, for the text typed so far.
+    pub fn merge_targets(&self, name: String, query: String) -> Vec<PersonInfo> {
+        let mut all = self.all_people();
+        all.retain(|p| people::key(&p.name) != people::key(&name));
+        let found = find(all, query.trim()).into_iter();
+        found.take(MAX_SUGGESTIONS).map(|(_, p)| info(p)).collect()
+    }
+
+    /// `from` is the same person as `into`: speakers get that name in every
+    /// recording, and are merged where both take part. Summaries stay as
+    /// they were written. Recordings that cannot be changed now are skipped.
+    pub fn merge_people(&self, from: String, into: String) -> AppResult<Arc<PeopleMerge>> {
+        let (lib, _) = self.inner.ready()?;
+        if people::key(&from) == people::key(&into) {
+            return Err(AppError::new("不能合并到自己"));
+        }
+        let is_from = |name: &str| people::key(name) == people::key(&from);
+        let (mut changed, mut failed) = (Vec::new(), Vec::new());
+        for rec in lib.list() {
+            if !rec.edits.speaker_names.values().any(|n| is_from(n)) {
+                continue;
+            }
+            let run = rec.edits.transcript_run.clone();
+            let mut undo = None;
+            let written = self.write_speakers(&rec.id, &run, "合并参会人", |s| {
+                undo = s.rename_person(&from, &into);
+            });
+            match (written, undo) {
+                (Ok(()), Some(undo)) => changed.push((rec.id.clone(), run, undo)),
+                (Ok(()), None) => {}
+                (Err(AppError::Failed { reason }), _) => failed.push(reason),
+            }
+        }
+        // Still needed while a recording has the name.
+        let mut listed_at = None;
+        if failed.is_empty() {
+            let mut names = lib.people();
+            listed_at = names.iter().position(|n| is_from(n));
+            if let Some(at) = listed_at {
+                names.remove(at);
+                self.write("合并参会人", |lib| lib.set_people(&names))?;
+            }
+        }
+        Ok(Arc::new(PeopleMerge {
+            from,
+            into,
+            changed,
+            failed,
+            listed_at,
+        }))
+    }
+
+    pub fn undo_merge_people(&self, merge: Arc<PeopleMerge>) -> AppResult<()> {
+        if let Some(at) = merge.listed_at {
+            self.restore_person(merge.from.clone(), at as u32)?;
+        }
+        let mut result = Ok(());
+        for (id, run, undo) in &merge.changed {
+            let undone = self.write_speakers(id, run, "撤销合并", |s| {
+                s.undo_rename(undo, &merge.into);
+            });
+            // The others are still put back.
+            result = result.and(undone);
+        }
+        result
     }
 
     /// Who `speaker` could be, for the text typed so far. Their present name
