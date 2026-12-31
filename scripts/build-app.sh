@@ -10,6 +10,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 . scripts/rust-env.sh
 export MACOSX_DEPLOYMENT_TARGET=14.2
+# Shown in the settings and the log; "+" means with changes not committed.
+AN_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || true)"
+if [ -n "$AN_COMMIT" ] && [ -n "$(git status --porcelain)" ]; then AN_COMMIT="$AN_COMMIT+"; fi
+export AN_COMMIT
 
 FLAGS=(); [ "$PROFILE" = release ] && FLAGS=(--release)
 cargo build -p an-bridge --lib ${FLAGS[@]+"${FLAGS[@]}"} >&2

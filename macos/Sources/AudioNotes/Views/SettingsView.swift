@@ -77,6 +77,9 @@ private struct GeneralSettings: View {
                 Row("日志", (app.core.logPath() as NSString).abbreviatingWithTildeInPath) {
                     SmallButton("打开") { app.reveal(app.core.logPath()) }
                 }
+                Row("版本") {
+                    Text(app.core.version()).foregroundStyle(Theme.sub).textSelection(.enabled)
+                }
                 Row("本机名称") { Text(app.core.deviceName() ?? "未知").foregroundStyle(Theme.sub) }
             }
         }

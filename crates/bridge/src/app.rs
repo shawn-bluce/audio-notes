@@ -115,13 +115,21 @@ fn services(keys: Arc<KeyStore>) -> Services {
     services
 }
 
+fn version() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    match option_env!("AN_COMMIT") {
+        Some(commit) if !commit.is_empty() => format!("{version}（{commit}）"),
+        _ => version.into(),
+    }
+}
+
 #[uniffi::export]
 impl AppCore {
     /// Sets up logging. Nothing else happens until [`Self::start`].
     #[uniffi::constructor]
     pub fn new(listener: Arc<dyn AppListener>) -> Arc<AppCore> {
         crate::logging::init();
-        log::info!("AudioNotes {} starting", env!("CARGO_PKG_VERSION"));
+        log::info!("AudioNotes {} starting", version());
         AppCore::build(listener, an_store::paths::local_data_dir())
     }
 
@@ -154,6 +162,11 @@ impl AppCore {
             log::Level::Info
         };
         log::log!(target: "swift", level, "{message}");
+    }
+
+    /// "0.1.0（83a3f0a）"; "+" after the commit means that it was changed.
+    pub fn version(&self) -> String {
+        version()
     }
 
     pub fn log_path(&self) -> String {
