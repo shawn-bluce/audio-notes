@@ -61,6 +61,9 @@ const MAX_SLEEP: Duration = Duration::from_secs(30);
 /// Lower bound, so a persistent error can't become a busy loop.
 const MIN_SLEEP: Duration = Duration::from_millis(200);
 
+/// The code of a submit whose task id is known already. Doubao's table lists
+/// it as "请求参数缺失必需字段 / 字段值无效 / 重复请求".
+const REPEATED_REQUEST: &str = "45000001";
 /// Shown when a step ended in a bug.
 const PANICKED: &str = "程序内部出错，请重试。详情见日志";
 
@@ -561,6 +564,8 @@ enum Outcome {
         task_id: String,
     },
     SubmitError(AsrError),
+    /// The task id could not be saved, so nothing was sent.
+    NotSubmitted(String),
     Polled(Result<QueryOutcome, AsrError>),
     Summarized {
         outcome: SummaryOutcome,
@@ -876,7 +881,7 @@ impl Inner {
                     continue;
                 }
                 let step_kind = match kind {
-                    StageKind::Transcription if stage.task_id.is_empty() => StepKind::Submit,
+                    StageKind::Transcription if stage.submitted_at.is_none() => StepKind::Submit,
                     StageKind::Transcription => StepKind::Query,
                     StageKind::Summary => StepKind::Summarize,
                 };
@@ -962,9 +967,10 @@ impl Inner {
             None => {
                 let outcome = match step.kind {
                     StepKind::Submit => self.submit(step),
-                    StepKind::Query => self.query(step),
-                    StepKind::Summarize => self.summarize(step),
+                    StepKind::Query => Some(self.query(step)),
+                    StepKind::Summarize => Some(self.summarize(step)),
                 };
+                let Some(outcome) = outcome else { return };
                 (outcome, 0)
             }
         };
@@ -984,9 +990,10 @@ impl Inner {
         }
     }
 
-    fn submit(&self, step: &Step) -> Outcome {
+    /// None when the run is no longer wanted.
+    fn submit(&self, step: &Step) -> Option<Outcome> {
         let Some(audio) = step.rec.audio.clone() else {
-            return Outcome::Fail("找不到音频文件".into());
+            return Some(Outcome::Fail("找不到音频文件".into()));
         };
         if let Err(e) = ensure_local(&audio, DOWNLOAD_TIMEOUT) {
             let msg = if e.starts_with("音频") {
@@ -994,16 +1001,32 @@ impl Inner {
             } else {
                 format!("音频无法下载：{e}")
             };
-            return Outcome::Fail(msg);
+            return Some(Outcome::Fail(msg));
         }
         let Some(key) = self.services.asr_key() else {
-            return Outcome::Fail(NO_ASR_KEY.into());
+            return Some(Outcome::Fail(NO_ASR_KEY.into()));
+        };
+        // Saved before it is used: if the answer gets lost, the service sees
+        // the same task again instead of a second one it bills as well.
+        let known = &step.rec.job.transcription.task_id;
+        let task_id = if known.is_empty() {
+            let new = new_task_id();
+            let saved = self.commit(&step.rec.id, step.stage(), &step.run_id, |_, job| {
+                job.transcription.task_id = new.clone();
+                Ok(())
+            });
+            match saved {
+                Ok(true) => new,
+                Ok(false) => return None,
+                Err(e) => return Some(Outcome::NotSubmitted(e.to_string())),
+            }
+        } else {
+            known.clone()
         };
         // The hotwords as they are now: an edit applies to the next
         // submission, retries included.
         let hotwords = self.lib.hotwords();
-        let task_id = new_task_id();
-        match self.services.asr.submit(&key, &task_id, &audio, &hotwords) {
+        let outcome = match self.services.asr.submit(&key, &task_id, &audio, &hotwords) {
             Ok(()) => {
                 log::info!(
                     "transcription of {} submitted as {task_id} ({} hotwords)",
@@ -1012,8 +1035,14 @@ impl Inner {
                 );
                 Outcome::Submitted { task_id }
             }
+            // Bad parameters have the same code; then the query fails.
+            Err(e) if !known.is_empty() && e.code() == Some(REPEATED_REQUEST) => {
+                log::info!("{task_id} for {} had arrived before", step.rec.id);
+                Outcome::Submitted { task_id }
+            }
             Err(e) => Outcome::SubmitError(e),
-        }
+        };
+        Some(outcome)
     }
 
     fn query(&self, step: &Step) -> Outcome {
@@ -1099,8 +1128,16 @@ impl Inner {
                 Ok(())
             }),
             Outcome::SubmitError(e) if e.is_retryable() => {
-                self.retry_or_fail(c, &ASR_RETRY_DELAYS, e.to_string())
+                // Without an answer of the API itself the task may have
+                // arrived: keep its id. After a refusal it is over.
+                let arrived = e.code().is_none();
+                self.retry_or_fail(c, &ASR_RETRY_DELAYS, e.to_string(), |job| {
+                    if !arrived {
+                        job.transcription.task_id.clear();
+                    }
+                })
             }
+            Outcome::NotSubmitted(e) => self.retry_or_fail(c, &ASR_RETRY_DELAYS, e, |_| ()),
             Outcome::SubmitError(e) => self.fail(c, e.to_string()),
             Outcome::Polled(Ok(QueryOutcome::Pending)) => self.poll_again(c, String::new()),
             Outcome::Polled(Ok(QueryOutcome::Done(t))) => self.finish_transcription(c, t),
@@ -1127,7 +1164,7 @@ impl Inner {
                 template,
             } => self.finish_summary(c, outcome, transcript_run, template),
             Outcome::SummaryError(e) if e.is_retryable() => {
-                self.retry_or_fail(c, &LLM_RETRY_DELAYS, e.to_string())
+                self.retry_or_fail(c, &LLM_RETRY_DELAYS, e.to_string(), |_| ())
             }
             Outcome::SummaryError(e) => self.fail(c, e.to_string()),
         }
@@ -1140,12 +1177,14 @@ impl Inner {
         })
     }
 
-    /// Schedules the next attempt, unless `delays` are used up.
+    /// Schedules the next attempt, unless `delays` are used up. `change` goes
+    /// with it.
     fn retry_or_fail(
         &self,
         c: &Ending,
         delays: &[TimeDelta],
         error: String,
+        change: impl FnOnce(&mut JobFile),
     ) -> Result<bool, StoreError> {
         let attempts = c.attempts;
         let Some(&delay) = delays.get(attempts as usize) else {
@@ -1157,6 +1196,7 @@ impl Inner {
             s.attempts = s.attempts.max(attempts) + 1;
             s.next_at = Some(c.now + delay);
             s.error = error;
+            change(job);
             Ok(())
         })
     }

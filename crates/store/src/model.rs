@@ -195,7 +195,8 @@ pub struct Stage {
     pub heartbeat_at: Option<DateTime<Utc>>,
     pub attempts: u32,
     pub next_at: Option<DateTime<Utc>>,
-    /// ASR task id once submitted.
+    /// ASR task id, saved before it is sent. The task is known to have
+    /// arrived once `submitted_at` is set.
     pub task_id: String,
     pub submitted_at: Option<DateTime<Utc>>,
 }

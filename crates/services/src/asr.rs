@@ -226,9 +226,9 @@ impl Client {
             .header("X-Api-Request-Id", task_id)
     }
 
-    /// Starts a task for the audio file at `audio`. `task_id` (a fresh UUID
-    /// per attempt) becomes the id to [`query`](Self::query) with. `hotwords`
-    /// (may be empty) are words the recogniser should prefer -- names,
+    /// Starts a task for the audio file at `audio`. `task_id` (a UUID; the
+    /// same one again if no answer came) becomes the id to
+    /// [`query`](Self::query) with. `hotwords` (may be empty) are words the recogniser should prefer -- names,
     /// jargon -- a hint, not a guarantee. The format is derived from the
     /// file's extension.
     ///

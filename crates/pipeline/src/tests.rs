@@ -847,7 +847,7 @@ fn submit_retryable_then_success() {
     let t = mac.job(&id).transcription;
     assert_eq!((t.state, t.attempts), (StageState::Running, 1));
     assert_eq!(t.next_at, Some(mac.clock.now() + TimeDelta::seconds(10)));
-    assert!(t.task_id.is_empty());
+    assert_eq!(t.submitted_at, None);
     assert!(mac.view(&id, StageKind::Transcription).is_active());
 
     mac.clock.advance(TimeDelta::seconds(9));
@@ -863,16 +863,84 @@ fn submit_retryable_then_success() {
     let t = mac.job(&id).transcription;
     assert!(!t.task_id.is_empty());
     assert!(t.error.is_empty());
-    // Every attempt used a fresh task id.
+    // It was not clear whether a task had arrived: always the same id.
     let calls = mac.asr.calls();
     assert_eq!(calls.len(), 3);
-    assert_ne!(calls[0], calls[1]);
-    assert!(calls[2].contains(&t.task_id));
+    assert!(calls.iter().all(|c| c.contains(&t.task_id)), "{calls:?}");
 
     mac.clock.advance(TimeDelta::seconds(3));
     mac.asr.push_query(Ok(speech()));
     assert_eq!(mac.p.run_due(), 1);
     assert_eq!(mac.job(&id).transcription.state, StageState::Done);
+}
+
+fn api_err(code: &str) -> AsrError {
+    AsrError::Api {
+        http_status: 200,
+        code: Some(code.into()),
+        message: String::new(),
+    }
+}
+
+#[test]
+fn lost_answer_does_not_start_a_second_task() {
+    let (_d, mac) = one_mac();
+    let id = mac.add_recording();
+    mac.asr.push_submit(Err(net_err()));
+    mac.asr.push_submit(Err(api_err("45000001")));
+    mac.p.run_transcription(&id).unwrap();
+    mac.p.run_due();
+    mac.clock.advance(TimeDelta::seconds(10));
+    mac.p.run_due();
+    let t = mac.job(&id).transcription;
+    assert_eq!(t.state, StageState::Running);
+    assert!(t.submitted_at.is_some());
+    mac.clock.advance(TimeDelta::seconds(3));
+    mac.asr.push_query(Ok(speech()));
+    mac.p.run_due();
+    assert_eq!(mac.job(&id).transcription.state, StageState::Done);
+    assert_eq!(mac.asr.calls()[2], format!("query {}", t.task_id));
+}
+
+#[test]
+fn refused_task_is_sent_with_a_new_id() {
+    let (_d, mac) = one_mac();
+    let id = mac.add_recording();
+    mac.asr.push_submit(Err(api_err("55000031")));
+    mac.p.run_transcription(&id).unwrap();
+    mac.p.run_due();
+    assert!(mac.job(&id).transcription.task_id.is_empty());
+    mac.clock.advance(TimeDelta::seconds(10));
+    mac.p.run_due();
+    let calls = mac.asr.calls();
+    assert_ne!(calls[0], calls[1]);
+    // The same code on a first attempt is a bad request.
+    let other = mac.add_recording();
+    mac.asr.push_submit(Err(api_err("45000001")));
+    mac.p.run_transcription(&other).unwrap();
+    mac.p.run_due();
+    assert_eq!(mac.job(&other).transcription.state, StageState::Failed);
+}
+
+#[test]
+fn quit_during_submit_sends_the_same_task_again() {
+    let dir = tmp();
+    let clock = FakeClock::new();
+    let a = Mac::open(dir.path(), device("dev-a", "Mac A"), clock.clone());
+    let id = a.add_recording();
+    a.p.run_transcription(&id).unwrap();
+    // What is on the disk while the audio is being uploaded.
+    let job = dir.path().join("recordings").join(&id).join("job.json");
+    let (from, copy) = (job.clone(), dir.path().join("copy"));
+    let to = copy.clone();
+    *a.asr.hook.lock().unwrap() = Some(Box::new(move || {
+        std::fs::copy(from, to).unwrap();
+    }));
+    a.p.run_due();
+    std::fs::copy(copy, job).unwrap();
+    let b = Mac::open(dir.path(), device("dev-a", "Mac A"), clock);
+    b.p.run_due();
+    assert_eq!(a.asr.calls(), b.asr.calls());
 }
 
 #[test]
@@ -1583,7 +1651,9 @@ fn scheduler_thread_runs_stages_one_step_at_a_time() {
     }
     assert_eq!(asr.count("submit"), 1);
     gate_tx.send(()).unwrap();
-    wait_for("task id", || !mac.job(&id).transcription.task_id.is_empty());
+    wait_for("submitted", || {
+        mac.job(&id).transcription.submitted_at.is_some()
+    });
 
     asr.push_query(Ok(speech()));
     clock.advance(TimeDelta::seconds(3));
