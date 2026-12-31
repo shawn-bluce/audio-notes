@@ -45,6 +45,10 @@ enum DevScript {
         case "snap": snapshot(arg)
         case "select": if let row = app.rows.dropFirst(Int(arg) ?? 0).first { app.select(row.id) }
         case "search": app.searchText = arg
+        case "result":  // N, from 0
+            if case .success(let hits) = app.searchResult, let i = Int(arg), hits.indices.contains(i) {
+                app.open(hits[i])
+            }
         case "focussearch":
             MainWindow.focusSearch()
             try? await Task.sleep(for: .milliseconds(200))

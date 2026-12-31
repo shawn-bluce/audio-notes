@@ -221,6 +221,8 @@ pub struct SearchHit {
     pub fields: String,
     /// Open the transcript tab rather than the summary.
     pub show_transcript: bool,
+    /// The sentence that matches best, if the transcript does.
+    pub sentence: Option<u32>,
     pub snippets: Vec<Vec<TextPart>>,
 }
 
@@ -914,6 +916,7 @@ fn search_all(query: &str, recs: &[Arc<Recording>]) -> AppResult<Vec<SearchHit>>
         .collect();
     let docs = recs.iter().zip(&texts).map(|(r, t)| r.search_doc(t));
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    let terms = an_core::search::terms(query);
     let hits = an_core::search::search(query, docs).map_err(|e| AppError::new(e.to_string()))?;
     Ok(hits
         .into_iter()
@@ -933,6 +936,10 @@ fn search_all(query: &str, recs: &[Arc<Recording>]) -> AppResult<Vec<SearchHit>>
                 when,
                 fields: fields.join("、"),
                 show_transcript: hit.fields == [MatchField::Transcript] || rec.summary.is_none(),
+                sentence: rec
+                    .transcript_view()
+                    .and_then(|v| an_core::search::best_sentence(&v, &terms))
+                    .map(|i| i as u32),
                 snippets: [&hit.summary_snippet, &hit.transcript_snippet]
                     .into_iter()
                     .flatten()

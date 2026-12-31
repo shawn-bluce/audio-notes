@@ -64,8 +64,10 @@ final class RecordingModel {
     var focusOnly = false { didSet { followFocus() } }
     /// Position of the sentence being played.
     private(set) var activeSentence: Int?
-    /// Sentence to scroll to; the view resets it.
+    /// Sentence to scroll to once the transcript shows; the view resets it.
     var scrollTarget: UInt32?
+    /// Sentence found by the search, marked until something is played.
+    private(set) var foundSentence: UInt32?
 
     init?(id: String, app: AppModel) {
         guard let detail = app.core.recording(id: id) else { return nil }
@@ -249,7 +251,10 @@ final class RecordingModel {
         player.current == id && player.durationMs > 0 ? player.durationMs : detail.durationMs
     }
 
-    func play(at ms: UInt64) { player.play(id, at: ms) }
+    func play(at ms: UInt64) {
+        foundSentence = nil
+        player.play(id, at: ms)
+    }
     func play(from sentence: SentenceInfo) { play(at: sentence.startMs) }
 
     /// Called on every player tick.
@@ -287,6 +292,13 @@ final class RecordingModel {
             ? transcript.nextOf(speaker: focusedSpeaker, ms: playhead)
             : playhead.flatMap { transcript.previousOf(speaker: focusedSpeaker, ms: $0) }
         if let position { jump(to: sentences[Int(position)]) }
+    }
+
+    func showFound(_ sentence: UInt32?) {
+        foundSentence = sentence
+        scrollTarget = sentence
+        // It may be somebody else's.
+        if sentence != nil, let focusedSpeaker { toggleFocus(focusedSpeaker) }
     }
 
     func jump(to sentence: SentenceInfo) {

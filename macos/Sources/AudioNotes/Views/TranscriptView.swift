@@ -143,6 +143,7 @@ private struct SentenceRow: View {
 
     private var sentence: SentenceInfo { shown.sentence }
     private var isActive: Bool { model.activeSentence == shown.position }
+    private var isFound: Bool { model.foundSentence == sentence.index }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -177,7 +178,7 @@ private struct SentenceRow: View {
             }
             .padding(.vertical, 4)
             .padding(.trailing, 8)
-            .rounded(isActive ? Theme.fill : .clear, 12)
+            .rounded(isActive || isFound ? Theme.fill : .clear, 12)
             .onHover { isHovered = $0 }
         }
         .contextMenu {

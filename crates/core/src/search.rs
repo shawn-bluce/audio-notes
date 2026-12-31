@@ -19,6 +19,7 @@ use chrono::{DateTime, FixedOffset};
 
 use crate::model::Summary;
 use crate::textfmt::one_line;
+use crate::transcript::{Sentence, TranscriptView};
 
 /// Longest query accepted, in chars.
 pub const MAX_QUERY_CHARS: usize = 200;
@@ -249,6 +250,17 @@ fn snippet_folded(
         text: out,
         highlights,
     })
+}
+
+/// Index of the sentence with the most terms, the first among equals.
+pub fn best_sentence(view: &TranscriptView, terms: &[String]) -> Option<usize> {
+    let count = |s: &Sentence| terms.iter().filter(|t| contains(&s.text, t)).count();
+    view.sentences()
+        .iter()
+        .map(|s| (count(s), s.index))
+        .filter(|(n, _)| *n > 0)
+        .max_by_key(|(n, index)| (*n, std::cmp::Reverse(*index)))
+        .map(|(_, index)| index)
 }
 
 /// Runs a keyword search. An empty (or blank) query finds nothing; a query
@@ -609,6 +621,24 @@ mod tests {
             ids(&run(&recs, "预算")),
             ["title", "new-transcript", "old-transcript"]
         );
+    }
+
+    #[test]
+    fn best_sentence_has_the_most_terms() {
+        let utts = ["预算", "GPU 的预算", "gpu 预算表", "别的"].map(|t| crate::Utterance {
+            text: t.into(),
+            ..Default::default()
+        });
+        let overrides = [(1, "改过".to_string())].into();
+        let view = |o| TranscriptView::new(&utts, &Default::default(), o);
+        let plain = Default::default();
+        assert_eq!(best_sentence(&view(&plain), &s(&["预算"])), Some(0));
+        assert_eq!(best_sentence(&view(&plain), &s(&["预算", "GPU"])), Some(1));
+        assert_eq!(
+            best_sentence(&view(&overrides), &s(&["预算", "GPU"])),
+            Some(2)
+        );
+        assert_eq!(best_sentence(&view(&plain), &s(&["没有"])), None);
     }
 
     #[test]

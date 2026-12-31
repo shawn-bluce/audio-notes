@@ -40,7 +40,7 @@ struct RecordingView: View {
                     .padding(.bottom, 48)
                     .overlayScroller()
                 }
-                .onChange(of: model.scrollTarget) { _, index in
+                .onChange(of: model.tab == .transcript ? model.scrollTarget : nil, initial: true) { _, index in
                     guard let index else { return }
                     withAnimation { scroll.scrollTo(index, anchor: UnitPoint(x: 0.5, y: 0.33)) }
                     model.scrollTarget = nil

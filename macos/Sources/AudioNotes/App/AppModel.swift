@@ -233,6 +233,12 @@ final class AppModel {
         if let tab { recording?.tab = tab }
     }
 
+    /// Shows a search result, at the sentence that was found.
+    func open(_ hit: SearchHit) {
+        select(hit.id, tab: hit.showTranscript ? .transcript : .summary)
+        recording?.showFound(hit.sentence)
+    }
+
     /// Whether the user is looking at this recording right now.
     private func isViewing(_ id: String) -> Bool { MainWindow.isFrontmost && isSelected(id) }
 

@@ -429,6 +429,10 @@ fn search_hits() {
     assert!(hits[0].snippets.iter().all(|s| marked(s) == ["预算"]));
     let hits = a.core.search("再见".into()).unwrap();
     assert!(hits[0].show_transcript);
+    let t = a.detail(&id).transcript.unwrap();
+    let found = hits[0].sentence.unwrap();
+    let found = t.sentences().into_iter().find(|s| s.index == found);
+    assert!(found.unwrap().text.contains("再见"));
     // Found by a tag, which the title of the result does not show.
     assert_eq!(a.core.search("周会".into()).unwrap()[0].fields, "标题");
     a.core.add_tag(id, "季度".into()).unwrap();

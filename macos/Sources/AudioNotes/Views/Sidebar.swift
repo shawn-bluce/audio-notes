@@ -265,7 +265,7 @@ private struct SearchResults: View {
                     message("\(hits.count) 条结果")
                     ForEach(hits, id: \.id) { hit in
                         RowButton(isOn: app.isSelected(hit.id)) {
-                            app.select(hit.id, tab: hit.showTranscript ? .transcript : .summary)
+                            app.open(hit)
                         } label: {
                             HitRow(hit: hit)
                         }

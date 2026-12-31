@@ -55,7 +55,7 @@ Notes:
 | --- | --- |
 | Record | Menu bar → 开始/结束录音, the red button at the bottom of the sidebar, or ⌘⇧R. Pause and continue: the button next to the time, the menu bar, or ⌘⇧P; the paused time is not in the file |
 | Import audio | The `+` button above the search field, ⌘O, or drag files into the window. Accepts m4a, aac, mp3, wav, ogg/opus, amr and spx up to 500 MB |
-| Search | ⌘K. Every term must match. Scoring: title 3, summary 2, transcript 1. The tag icon in the search field filters by tag |
+| Search | ⌘K. Every term must match. A result found in the transcript opens at the sentence. Scoring: title 3, summary 2, transcript 1. The tag icon in the search field filters by tag |
 | Rename | Click the title, type, and press Enter. A title you set by hand is never overwritten by the AI |
 | The list | ↑ ↓ to move, space to play. Right-click a recording: 重命名, 开始/重新识别, 生成总结/重跑, 删除. ⌃⌘S hides the list; while recording, the controls move to the top left |
 | Proofread | 转写 → the ⌄ on a speaker: name, 标记为我, 还原. Point at a sentence and click the pencil to edit it: saved when you click elsewhere, Esc cancels, empty deletes the sentence. Click a time to play from there |
@@ -149,7 +149,7 @@ AUDIO_NOTES_DEV_KEYS=1 AN_APPEARANCE=light AN_SNAPSHOT_DIR=/tmp/snaps AN_SCRIPT=
 
 Available steps (`macos/Sources/AudioNotes/Dev/DevScript.swift`):
 - `snap:NAME` (also writes `NAME-sheet.png` or `NAME-popover.png` when one is open), `state` (prints what the app is showing), `wait:MS`
-- `select:N`, `tab:summary|transcript`, `page:hotwords|ai|settings|recordings`, `agent:ID` (the AI tool shown on the AI page), `search:TEXT`, `focussearch`, `filter:TAG`, `sidebar:on|off`, `size:W,H`, `fullscreen`
+- `select:N`, `tab:summary|transcript`, `page:hotwords|ai|settings|recordings`, `agent:ID` (the AI tool shown on the AI page), `search:TEXT`, `result:N` (opens the N-th), `focussearch`, `filter:TAG`, `sidebar:on|off`, `size:W,H`, `fullscreen`
 - `play`, `playfrom:N`, `seek:MS`, `speed`
 - `record`, `pause` (both toggle), `import:a|b`
 - `tag:X`, `rename:X`, `editsentence:N|TEXT`, `exportmd`, `copyall` (prints the start of the text to copy), `auto:on|off`
