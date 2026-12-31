@@ -1,6 +1,6 @@
 //! The user message sent to the LLM for an AI summary: a few lines about the
 //! recording, then the effective transcript. Byte-for-byte the format of the
-//! Go app's `summarize.BuildInput`.
+//! Go app's `summarize.BuildInput`, plus a line of hotwords if there are any.
 //!
 //! The recording time (with weekday) lets the model turn "下周一" into a
 //! date; the speaker line says up front who is "我", or that nobody is; the
@@ -14,6 +14,9 @@ use chrono::{DateTime, TimeZone};
 use crate::textfmt;
 use crate::transcript::TranscriptView;
 
+/// The most hotwords sent along. The newest come first in the list.
+const MAX_HOTWORDS: usize = 300;
+
 /// Builds the model input. `recorded_at` is formatted in its own zone, so
 /// pass local time; `duration_ms` 0 means unknown; `note` is the background
 /// note ("" for none).
@@ -21,6 +24,7 @@ pub fn build_input<Tz: TimeZone>(
     recorded_at: &DateTime<Tz>,
     duration_ms: i64,
     note: &str,
+    hotwords: &[String],
     transcript: &TranscriptView,
 ) -> String
 where
@@ -44,6 +48,10 @@ where
     }
     if !transcript.has_me() {
         b.push_str("没有说话人被标为\"我\"。\n");
+    }
+    if !hotwords.is_empty() {
+        let words = &hotwords[..hotwords.len().min(MAX_HOTWORDS)];
+        let _ = writeln!(b, "热词：{}", words.join("、"));
     }
     let note = note.trim();
     if !note.is_empty() {
@@ -93,24 +101,36 @@ mod tests {
     // Ported from Go TestBuildInputHeader.
     #[test]
     fn header() {
-        let got = build_input(&at(), 185_000, "", &view(Some("2")));
+        let got = build_input(&at(), 185_000, "", &[], &view(Some("2")));
         let want = "录音时间：2026-11-02 15:30（星期一）\n时长：约 3 分钟\n说话人：说话人 1、我\n\n[0:00] 说话人 1: 甲。\n[0:01] 我: 乙。";
         assert_eq!(got, want);
         // Nobody marked as me (or a stale id): the model is told so.
-        let got = build_input(&at(), 0, "", &view(Some("9")));
+        let got = build_input(&at(), 0, "", &[], &view(Some("9")));
         assert!(
             got.contains("没有说话人被标为\"我\"") && !got.contains("时长"),
             "{got}"
         );
-        let got = build_input(&at(), 4000, "", &view(None));
+        let got = build_input(&at(), 4000, "", &[], &view(None));
         assert!(
             got.contains("时长：不到 1 分钟") && !got.contains("背景说明"),
             "{got}"
         );
         // The user's note sits between the header and the transcript, fenced.
-        let got = build_input(&at(), 185_000, " 周会\n讨论预算 ", &view(Some("2")));
+        let got = build_input(&at(), 185_000, " 周会\n讨论预算 ", &[], &view(Some("2")));
         let want = "录音时间：2026-11-02 15:30（星期一）\n时长：约 3 分钟\n说话人：说话人 1、我\n背景说明（读者提供）：\n<<<\n周会\n讨论预算\n>>>\n\n[0:00] 说话人 1: 甲。\n[0:01] 我: 乙。";
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn hotwords() {
+        let words: Vec<String> = (0..400).map(|i| format!("词{i}")).collect();
+        let got = build_input(&at(), 0, "周会", &words[..2], &view(Some("2")));
+        assert!(
+            got.contains("说话人：说话人 1、我\n热词：词0、词1\n背景说明"),
+            "{got}"
+        );
+        let got = build_input(&at(), 0, "", &words, &view(Some("2")));
+        assert!(got.contains("、词299\n") && !got.contains("词300"));
     }
 
     // Go TestSummaryPromptUsesSpeakerNames / TestSummaryPromptMarksMe, plus
@@ -153,6 +173,7 @@ mod tests {
             &at(),
             61_000,
             "",
+            &[],
             &TranscriptView::new(&utts, &sp, &overrides),
         );
         assert_eq!(
@@ -173,6 +194,7 @@ mod tests {
             &at(),
             0,
             "",
+            &[],
             &TranscriptView::new(&utts, &Speakers::default(), &Overrides::new()),
         );
         assert_eq!(

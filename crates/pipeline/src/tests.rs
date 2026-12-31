@@ -789,6 +789,20 @@ fn failed_summary_keeps_the_old_one() {
     }
 }
 
+#[test]
+fn hotwords_reach_the_summary() {
+    let (_d, mac) = one_mac();
+    let id = mac.add_recording();
+    mac.transcribe(&id, speech());
+    mac.lib.set_hotwords(&["鲲穹".into()]).unwrap();
+    mac.p
+        .run_summary(&id, "", SummaryTemplate::Meeting)
+        .unwrap();
+    mac.p.run_due();
+    let input = mac.llm.calls.lock().unwrap()[0].2.clone();
+    assert!(input.contains("热词：鲲穹\n"), "{input}");
+}
+
 // ----- transcription -----
 
 #[test]

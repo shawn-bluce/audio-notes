@@ -134,7 +134,7 @@ through "start" flows without billed calls);
 - DeepSeek Responses API `POST /responses`, Bearer auth, `reasoning.effort`
   (none/low/high/max), `text.format: json_schema`. The Chinese instructions in
   `services/src/llm/prompt.rs` are copied verbatim from Go and production-proven: change them
-  deliberately, not casually. What they do not cover (headings, `at`) is asked for in `LAYOUT`, appended to
+  deliberately, not casually. What they do not cover (headings, `at`; hotwords) is asked for in `LAYOUT` and `HOTWORDS`, appended to
   every template. The note addresses the user as "你".
 - "全部识别" is a queue in the pipeline: one recognition at a time, started newest first (`queue_transcriptions`,
   `start_next_queued`). "识别并总结" queues the summary behind the recognition; it is dropped when that fails.

@@ -63,7 +63,7 @@ Notes:
 | One speaker's sentences | Click a speaker: only their sentences are shown, and marked on the timeline, with 上一句 / 下一句 and 只播放 TA 说的. Click again for everybody |
 | Recognize and summarize | On a new recording choose a template, add a background note if it helps (participants, project, terms), and click 识别并总结. Later: 重跑 on the summary asks whether to redo only the summary or everything; 重新识别 on the transcript redoes only the recognition. What is there stays until the new result is. 全部识别 above the list recognizes all recordings that never were, one after another; 停止 cancels those that have not started |
 | Export | The share button at the top right: a `.md` file, or the share sheet |
-| Hotwords | 设置 → 热词. Type to find or add (paste several lines to add several), × deletes, 批量编辑 edits all as text. Shared by all your Macs |
+| Hotwords | 设置 → 热词. Recognition gets them as hints, and summaries as the right way to write names. Type to find or add (paste several lines to add several), × deletes, 批量编辑 edits all as text. Shared by all your Macs |
 | To-dos | Tick them off in the summary; the time next to one plays what was said. Done is remembered until the summary is written again |
 | Misheard names | Text that sounds like a hotword but is written differently has a wavy line. Click it to correct it everywhere in the recording, title and summary included. 还原 below the summary undoes it |
 

@@ -1089,6 +1089,7 @@ impl Inner {
             &rec.created_local(),
             i64::try_from(rec.meta.duration_ms).unwrap_or(i64::MAX),
             &rec.meta.summary_context,
+            &self.lib.hotwords(),
             &view,
         );
         let Some(key) = self.services.llm_key() else {

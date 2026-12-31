@@ -443,7 +443,8 @@ mod tests {
         assert_eq!(body["input"], "[0:00] 说话人 1: 你好");
         let instructions = body["instructions"].as_str().unwrap();
         assert!(instructions.starts_with(prompt::INSTRUCTIONS));
-        assert!(instructions.ends_with(prompt::LAYOUT));
+        assert!(instructions.contains(prompt::LAYOUT));
+        assert!(instructions.ends_with(prompt::HOTWORDS));
         assert_eq!(body["reasoning"]["effort"], DEFAULT_EFFORT);
         assert_eq!(body["max_output_tokens"], MAX_OUTPUT_TOKENS);
         let format = &body["text"]["format"];
