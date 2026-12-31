@@ -157,6 +157,8 @@ through "start" flows without billed calls);
   `make bundle` / `make install` (signed `dist/AudioNotes.app`). `bundle.sh` signs the MCP helper separately, without
   the app's entitlements: don't go back to `codesign --deep`. Sign with the self-signed
   `AudioNotes Dev` identity (`make cert`) so privacy grants survive rebuilds.
+- CI (`.github/workflows/test.yml`) runs `make test` on every push to `master`, without keys or audio devices: tests that
+  need either stay `#[ignore]`.
 - Tests: pure crates have unit tests; `store` uses temp dirs; `services` uses `tiny_http`
   fake servers; `pipeline` uses fake services + fake clock + two pipeline instances sharing a
   temp library to simulate two Macs. Real ASR/LLM calls cost money: only run them manually.

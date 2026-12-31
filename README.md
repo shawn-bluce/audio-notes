@@ -143,6 +143,8 @@ make dev                         # 用 target/dev-library 运行调试版（不�
 python3 scripts/seed-dev-library.py   # 往开发资料库里放 20 条示例录音
 ```
 
+每次推送到 `master`，GitHub Actions 都会在 macOS 上运行 `make test`（`.github/workflows/test.yml`）。
+
 不用点击，也能用脚本操作 App，并让它给自己的窗口截图（不需要录屏权限；显示器睡眠时，截图没有模糊效果）。`AN_APPEARANCE=light|dark` 可以指定外观，不跟随系统。
 
 ```bash
