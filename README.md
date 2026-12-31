@@ -15,6 +15,10 @@ macOS 菜单栏应用：录下线上会议，转成文字，再写出 AI 总结�
 
 ## 安装
 
+发布的版本在 [Releases](https://github.com/shawn-bluce/audio-notes/releases)：下载 zip，解压后把 `AudioNotes.app` 移到“应用程序”。只支持 Apple 芯片的 Mac。App 没有公证，第一次打开会被拦下，需要到系统设置 → 隐私与安全性点“仍要打开”；每次更新后，macOS 可能会重新询问麦克风和系统录音权限。
+
+想自己编译，或想让权限在更新后一直有效，按下面的步骤安装。
+
 需要：
 - macOS 14.2 或更高版本，并打开 iCloud 云盘。
 - Xcode 27 或更高版本，并用 `xcode-select` 选中（只有 Command Line Tools 无法编译 SwiftUI）。不需要付费的开发者账号。
@@ -145,6 +149,12 @@ python3 scripts/seed-dev-library.py   # 往开发资料库里放 20 条示例录
 
 每次推送到 `master`，GitHub Actions 都会在 macOS 上运行 `make test`（`.github/workflows/test.yml`）。
 
+发布新版本：先改 `Cargo.toml` 里的 `version` 并推送，再推送同名的 tag。只有 `v` 开头的 tag 会触发发布（`.github/workflows/release.yml`）：测试通过后编译，把 App 的压缩包放到 Releases。tag 和版本号不一致时会直接失败。
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
+
 不用点击，也能用脚本操作 App，并让它给自己的窗口截图（不需要录屏权限；显示器睡眠时，截图没有模糊效果）。`AN_APPEARANCE=light|dark` 可以指定外观，不跟随系统。
 
 ```bash
@@ -193,7 +203,7 @@ DEEPSEEK_API_KEY=… SUMMARY_TEMPLATE=memo SUMMARY_INPUT=input.txt cargo run -p 
 
 ## 已知限制（测试版）
 
-- **没有公证，只有自签名。** 在另一台 Mac 上请运行 `make cert && make install`，不要直接复制 `.app`。
+- **没有公证。** 从 Releases 下载的 App 是临时签名，第一次打开要手动允许，更新后可能要重新授权。自己编译的用自签名证书；在另一台 Mac 上请运行 `make cert && make install`，不要直接复制 `.app`。
 - **不用声道判断说话人。** 音频整体发给豆包，不会根据“左声道是我、右声道是别人”自动标记“我”。
 - **编辑冲突。** 两台 Mac 离线时改了同一条录音的同一项内容，以较新的为准。
 - **中断的任务不会自动接手。** 另一台 Mac 上的任务中断超过 5 分钟后显示“已中断”，可以在任意一台 Mac 上手动重跑。

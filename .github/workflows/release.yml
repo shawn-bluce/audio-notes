@@ -1,0 +1,66 @@
+name: Release
+
+# Only a version tag builds the app: git tag v0.1.0 && git push origin v0.1.0
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag must be the version in Cargo.toml
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::Tag $TAG does not match version $version in Cargo.toml"
+            exit 1
+          fi
+
+  test:
+    needs: version
+    uses: ./.github/workflows/test.yml
+
+  release:
+    needs: test
+    # Like the development Macs, the app needs Xcode 27.
+    runs-on: xcode-27
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          cache: false
+      # Ad-hoc signature: the self-signed certificate stays on the user's Macs.
+      - run: make bundle SIGN_IDENTITY=-
+      - name: Zip the app and check the unpacked copy
+        run: |
+          zip="AudioNotes-$TAG-macos-arm64.zip"
+          ditto -c -k --keepParent dist/AudioNotes.app "dist/$zip"
+          ditto -x -k "dist/$zip" "$RUNNER_TEMP/unpacked"
+          app="$RUNNER_TEMP/unpacked/AudioNotes.app"
+          codesign --verify --strict --deep --verbose=2 "$app"
+          test "$(lipo -archs "$app/Contents/MacOS/audio-notes")" = arm64
+          test "$(lipo -archs "$app/Contents/Helpers/audionotes-mcp")" = arm64
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$TAG" "dist/AudioNotes-$TAG-macos-arm64.zip"
+          --repo "$GITHUB_REPOSITORY" --verify-tag --title "AudioNotes $TAG"
+          --notes-file packaging/release-notes.md --generate-notes

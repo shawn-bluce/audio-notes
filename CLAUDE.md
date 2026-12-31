@@ -159,6 +159,8 @@ through "start" flows without billed calls);
   `AudioNotes Dev` identity (`make cert`) so privacy grants survive rebuilds.
 - CI (`.github/workflows/test.yml`) runs `make test` on every push to `master`, without keys or audio devices: tests that
   need either stay `#[ignore]`.
+- Releases (`.github/workflows/release.yml`) start only from a pushed tag `v<version in Cargo.toml>`: tests, then `make bundle`
+  with an ad-hoc signature (no certificate on GitHub), then a zip on a GitHub release with `packaging/release-notes.md`.
 - Tests: pure crates have unit tests; `store` uses temp dirs; `services` uses `tiny_http`
   fake servers; `pipeline` uses fake services + fake clock + two pipeline instances sharing a
   temp library to simulate two Macs. Real ASR/LLM calls cost money: only run them manually.

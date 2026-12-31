@@ -3,6 +3,8 @@ name: Tests
 on:
   push:
     branches: [master]
+  # release.yml runs the same tests before it builds.
+  workflow_call:
 
 permissions:
   contents: read
