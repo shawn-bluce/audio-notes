@@ -426,7 +426,7 @@ impl Library {
         Ok(id)
     }
 
-    /// Deletes a recording folder entirely.
+    /// Moves a recording folder to the Trash.
     pub fn delete(&self, id: &str) -> StoreResult<()> {
         let lock = self.lock_for(id);
         let _g = guard(&lock);
@@ -434,7 +434,7 @@ impl Library {
         if !dir.is_dir() {
             return Err(StoreError::NotFound);
         }
-        fs::remove_dir_all(&dir)?;
+        crate::trash::discard(&dir)?;
         self.reload(id);
         Ok(())
     }

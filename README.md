@@ -66,6 +66,7 @@ Notes:
 | Hotwords | 设置 → 热词. Recognition gets them as hints, and summaries as the right way to write names. Type to find or add (paste several lines to add several), × deletes, 批量编辑 edits all as text. Shared by all your Macs |
 | To-dos | Tick them off in the summary; the time next to one plays what was said. Done is remembered until the summary is written again |
 | Misheard names | Text that sounds like a hotword but is written differently has a wavy line. Click it to correct it everywhere in the recording, title and summary included. 还原 below the summary undoes it |
+| Delete | The trash button at the top right, or the right-click menu. The recording's folder moves to the Trash (its name starts with the date and time); put it back to have it in the list again |
 
 When you quit while recording, the app asks first and saves the recording before quitting.
 

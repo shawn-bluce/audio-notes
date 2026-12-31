@@ -423,7 +423,7 @@ final class AppModel {
 
     func askDelete(_ id: String) {
         guard let row = row(id) else { return }
-        var message = "录音文件、转写、总结和校对都会被删除，所有 Mac 上都会消失。"
+        var message = "录音文件、转写、总结和校对会一起移到废纸篓，所有 Mac 上都不再显示。需要时可以从废纸篓放回。"
         if row.active { message += "这条录音有正在进行的任务，删除后该任务会被放弃。" }
         confirmation = Confirmation(
             title: "删除“\(row.title)”？", message: message, action: "删除"

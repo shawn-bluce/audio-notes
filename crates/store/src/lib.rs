@@ -13,6 +13,7 @@ pub mod model;
 pub mod paths;
 pub mod reader;
 pub mod stage;
+mod trash;
 mod watch;
 
 pub use device::{DeviceInfo, InstanceLock};
