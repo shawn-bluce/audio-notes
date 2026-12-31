@@ -96,7 +96,7 @@ extension View {
     fileprivate func speakerEditor(_ model: RecordingModel, _ speaker: SpeakerInfo, at sentence: UInt32?) -> some View {
         var isOpen: Bool { model.speakerEdit?.speaker == speaker.id && model.speakerEdit?.sentence == sentence }
         // Closing it keeps the typed name, like leaving a field does.
-        let isPresented = Binding(get: { isOpen }, set: { if !$0, isOpen { model.saveSpeakerName() } })
+        let isPresented = Binding(get: { isOpen }, set: { if !$0, isOpen { model.leaveSpeakerEdit() } })
         return popover(isPresented: isPresented, arrowEdge: .bottom) { SpeakerEditor(model: model, speaker: speaker) }
     }
 }
@@ -112,20 +112,30 @@ private struct SpeakerEditor: View {
             PlainField(
                 "名字",
                 text: Binding(
-                    get: { model.speakerEdit?.text ?? "" }, set: { model.speakerEdit?.text = $0 })
+                    get: { model.speakerEdit?.text ?? "" }, set: { model.typeSpeakerName($0) })
             )
             .focused($isFocused)
             .onAppear { isFocused = true }
-            .onSubmit { model.saveSpeakerName() }
+            .onSubmit { model.submitSpeakerName() }
+            .onKeyPress(.downArrow) { move(1) }
+            .onKeyPress(.upArrow) { move(-1) }
             .onExitCommand { model.cancelSpeakerEdit() }
             .padding(.horizontal, 10)
             .frame(height: 34)
             .rounded(Theme.lift, 10)
+            if let edit = model.speakerEdit, !edit.suggestions.people.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(Array(edit.suggestions.people.enumerated()), id: \.element.name) { i, person in
+                        suggestion(person, isChosen: i == edit.choice)
+                    }
+                }
+                .padding(.bottom, 6)
+            }
             item(speaker.isMe ? "这是我（已标记）" : "标记为我") { model.toggleMe(speaker.id) }
             if speaker.marked { item("还原成识别结果") { model.resetSpeaker(speaker.id) } }
-            Text(speaker.merged > 0 ? "已合并 \(speaker.merged) 位说话人" : "改成同名就会合并")
-                .foregroundStyle(Theme.sub)
-                .padding(.horizontal, 10)
+            if speaker.merged > 0 {
+                Text("已合并 \(speaker.merged) 位说话人").foregroundStyle(Theme.sub).padding(.horizontal, 10)
+            }
         }
         .font(.system(size: 13))
         .padding(10)
@@ -133,9 +143,32 @@ private struct SpeakerEditor: View {
         .popoverStyle()
     }
 
+    private func move(_ step: Int) -> KeyPress.Result {
+        // An input method uses the arrows for its own candidates.
+        if (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() == true { return .ignored }
+        model.moveChoice(step)
+        return .handled
+    }
+
+    private func suggestion(_ person: PersonSuggestion, isChosen: Bool) -> some View {
+        Button {
+            model.nameSpeaker(person.name)
+        } label: {
+            HStack(spacing: 8) {
+                Text(person.name).lineLimit(1)
+                Spacer(minLength: 0)
+                if person.merges { Text("合并").font(.system(size: 12)).foregroundStyle(Theme.sub) }
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 30)
+        }
+        .buttonStyle(QuietButton(isOn: isChosen, radius: 10))
+        .help(person.merges ? "这段录音里已经有 TA，选中后两位说话人合并" : "")
+    }
+
     private func item(_ title: String, action: @escaping () -> Void) -> some View {
         Button {
-            model.saveSpeakerName()
+            model.leaveSpeakerEdit()
             action()
         } label: {
             Text(title).padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)

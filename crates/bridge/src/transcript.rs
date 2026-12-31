@@ -6,7 +6,6 @@ use an_core::{Suggester, TranscriptView};
 use an_store::Recording;
 
 use crate::views::{RichPart, rich};
-use crate::{AppError, AppResult};
 
 /// One visible sentence. Positions used by [`Transcript`]'s methods are
 /// indexes into [`Transcript::sentences`].
@@ -51,15 +50,6 @@ pub struct SpeakerInfo {
 pub struct SpeakerProgress {
     pub reached: u32,
     pub total: u32,
-}
-
-/// A validated speaker name.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct NameCheck {
-    /// `None` clears the name.
-    pub name: Option<String>,
-    /// Another speaker already shown under this name: offer to merge.
-    pub conflict: Option<SpeakerInfo>,
 }
 
 /// An immutable snapshot; a new one comes with every
@@ -173,25 +163,5 @@ impl Transcript {
     /// `lead_ms` before one.
     pub fn in_turn_of(&self, speaker: String, ms: u64, lead_ms: u64) -> bool {
         self.view.in_turn_of(&speaker, ms as i64, lead_ms as i64)
-    }
-
-    /// Validates a name typed for `speaker` and looks for another speaker
-    /// already shown under it (by name or label, e.g. "我", "说话人 2").
-    pub fn check_name(&self, speaker: String, raw: String) -> AppResult<NameCheck> {
-        let name = an_core::validate::speaker_name(&raw)
-            .map_err(|e| AppError::new(format!("未保存：{e}")))?;
-        let this = self.view.speakers().resolve(&speaker);
-        let conflict = name.as_deref().and_then(|name| {
-            self.view
-                .speaker_ids()
-                .iter()
-                .filter(|other| *other != this)
-                .find(|other| {
-                    self.view.speakers().name(other) == Some(name)
-                        || self.view.label(other).as_deref() == Some(name)
-                })
-                .map(|other| self.speaker(other))
-        });
-        Ok(NameCheck { name, conflict })
     }
 }

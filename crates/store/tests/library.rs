@@ -329,6 +329,9 @@ fn settings_and_hotwords_roundtrip() {
     let again = open(&tmp.path().join("lib"), "B");
     assert!(again.settings().auto_transcribe);
     assert_eq!(again.hotwords().len(), 2);
+    lib.set_people(&["老张".into(), "小李".into()]).unwrap();
+    again.reload_people();
+    assert_eq!(again.people(), ["老张", "小李"]);
 }
 
 #[test]

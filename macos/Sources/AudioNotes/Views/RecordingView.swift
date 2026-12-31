@@ -48,7 +48,6 @@ struct RecordingView: View {
             }
         }
         .floatingBar(.bottom, height: Metrics.bottomBar, clear: 0.8) { PlayerBar(model: model) }
-        .modifier(MergeQuestionAlert(model: model))
     }
 
     private var tabs: some View {
@@ -215,26 +214,5 @@ private struct TagChip: View {
         .frame(height: 26)
         .rounded(Theme.fill, 13)
         .onHover { isHovered = $0 }
-    }
-}
-
-/// Asked when a speaker gets a name that another one already has.
-private struct MergeQuestionAlert: ViewModifier {
-    @Bindable var model: RecordingModel
-
-    func body(content: Content) -> some View {
-        content.alert(
-            "已经有一位「\(model.merge?.into.label ?? "")」",
-            isPresented: $model.merge.isPresent(),
-            presenting: model.merge
-        ) { question in
-            Button("合并") { model.mergeSpeakers(question) }
-            Button("不合并，都叫这个名字") { model.keepApart(question) }
-            Button("取消", role: .cancel) {}
-        } message: { question in
-            Text(
-                "要把「\(question.from.label)」合并到「\(question.into.label)」吗？合并后两边的话都算作同一个人，转写、复制、导出和之后的总结都会跟着变。以后可以在说话人的菜单里点「还原成识别结果」拆开。"
-            )
-        }
     }
 }

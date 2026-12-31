@@ -59,7 +59,8 @@ Notes:
 | Rename | Click the title, type, and press Enter. A title you set by hand is never overwritten by the AI |
 | The list | ↑ ↓ to move, space to play. Right-click a recording: 重命名, 开始/重新识别, 生成总结/重跑, 删除. ⌃⌘S hides the list; while recording, the controls move to the top left |
 | Proofread | 转写 → right-click a speaker (or click the ⌄, or the name above a sentence): name, 标记为我, 还原. Point at a sentence and click the pencil to edit it: saved when you click elsewhere, Esc cancels, empty deletes the sentence. Click a time to play from there |
-| Merge speakers | Name a speaker like an existing one (e.g. a second 小明): the app asks whether to merge them into one person. 还原 on a speaker clears its name, "我" and merges; 全部还原 restores every speaker to the recognized result (sentence edits stay) |
+| People | While naming a speaker, pick someone: type characters, pinyin or its first letters (老张: `lz`), ↑ ↓ and Enter. Names you have used are there by themselves; add others in 设置 → 参会人. The same name is the same person |
+| Merge speakers | Name a speaker like an existing one (e.g. a second 小明): they become one person, 撤销 takes it back. 还原 on a speaker clears its name, "我" and merges; 全部还原 restores every speaker to the recognized result (sentence edits stay) |
 | One speaker's sentences | Click a speaker: only their sentences are shown, and marked on the timeline, with 上一句 / 下一句 and 只播放 TA 说的. Click again for everybody |
 | Recognize and summarize | On a new recording choose a template, add a background note if it helps (participants, project, terms), and click 识别并总结. Later: 重跑 on the summary asks whether to redo only the summary or everything; 重新识别 on the transcript redoes only the recognition. What is there stays until the new result is. 全部识别 above the list recognizes all recordings that never were, one after another; 停止 cancels those that have not started |
 | Export | The share button at the top right: a `.md` file, or the share sheet |
@@ -121,7 +122,7 @@ To try it on a scratch library, add `--env AUDIO_NOTES_LIBRARY=$PWD/target/dev-l
 ```
 iCloud Drive/AudioNotes/             shared by all Macs
   library.json                       protocol version
-  settings.json  hotwords.txt
+  settings.json  hotwords.txt  people.txt
   recordings/<YYYYMMDD-HHMMSS-xxxxxx>/
     audio.m4a  meta.json  transcript.json  edits.json  summary.json  job.json
 ~/Library/Application Support/AudioNotes/   this Mac only: device.json, journal/ (recording in progress)
@@ -149,17 +150,19 @@ AUDIO_NOTES_DEV_KEYS=1 AN_APPEARANCE=light AN_SNAPSHOT_DIR=/tmp/snaps AN_SCRIPT=
 
 Available steps (`macos/Sources/AudioNotes/Dev/DevScript.swift`):
 - `snap:NAME` (also writes `NAME-sheet.png` or `NAME-popover.png` when one is open), `state` (prints what the app is showing), `wait:MS`
-- `select:N`, `tab:summary|transcript`, `page:hotwords|ai|settings|recordings`, `agent:ID` (the AI tool shown on the AI page), `search:TEXT`, `result:N` (opens the N-th), `focussearch`, `filter:TAG`, `sidebar:on|off`, `size:W,H`, `fullscreen`
+- `select:N`, `tab:summary|transcript`, `page:hotwords|people|ai|settings|recordings`, `agent:ID` (the AI tool shown on the AI page), `search:TEXT`, `result:N` (opens the N-th), `focussearch`, `filter:TAG`, `sidebar:on|off`, `size:W,H`, `fullscreen`
 - `play`, `playfrom:N`, `seek:MS`, `speed`
 - `record`, `pause` (both toggle), `import:a|b`
 - `tag:X`, `rename:X`, `editsentence:N|TEXT`, `exportmd`, `copyall` (prints the start of the text to copy), `auto:on|off`
 - `todo:N`, `fix:WRONG|RIGHT`, `undo` (what the message at the bottom offers)
 - `hotwordquery:TEXT`, `addhotwords:a\nb`, `removehotword:X`, `bulk:a\nb` (without text only opens the editor)
-- `dialog:summary|delete|asr`, `press:BUTTON` (in an alert), `key:esc|space|up|down|return|cmd-return`
-- `speaker:N` (focus the N-th speaker, from 1), `speakername:N|NAME` (a duplicate name opens the merge question), `speakerme:N`, `speakerstep:next|prev`, `speakeronly:on|off`, `speakerreset:N|all`
+- `personquery:TEXT`, `addpeople:a\nb`, `removeperson:X`
+- `dialog:summary|rerunall|delete|asr`, `press:BUTTON` (in an alert), `key:esc|space|up|down|return|cmd-return`
+- `speaker:N` (focus the N-th speaker, from 1), `speakername:N|NAME` (without a name only opens the editor), `speakertype:TEXT`, `speakerleave` (close the editor), `speakerme:N`, `speakerstep:next|prev`, `speakeronly:on|off`, `speakerreset:N|all`
 - `template:ID`, `next` (the button under the progress), `all`, `stopall` (the queue)
 - `runasr`, `runsummary:TEMPLATE|CONTEXT` (start a stage on the selected recording)
 - `type:TEXT` (pastes into the field that has the cursor, without using the clipboard)
+- `focusfield` (puts the cursor into the field of an open popover, so that `key` works in the background), `windows` (where the focus is)
 - `hit:X,Y` (which views are at a point, without clicking)
 - `click:X,Y`, `rclick:X,Y` (window points from the top left; the first click on an inactive window may only activate it, so run `activate` before)
 - `stage-end:summary|transcript` (pretend a stage ended, to check the "being viewed" rule), `notify-status`

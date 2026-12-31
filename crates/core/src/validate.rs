@@ -145,6 +145,21 @@ pub fn speaker_name(raw: &str) -> Result<Option<String>, ValidationError> {
     Ok(Some(name.to_owned()))
 }
 
+/// Names of people, one per line, checked like speaker names; blank lines
+/// and repeats (ignoring case) dropped.
+pub fn people(text: &str) -> Result<Vec<String>, ValidationError> {
+    let mut seen = HashSet::new();
+    let mut names = Vec::new();
+    for line in text.split(['\n', '\r']) {
+        if let Some(name) = speaker_name(line)?
+            && seen.insert(crate::people::key(&name))
+        {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
 /// A corrected sentence: trimmed, at most 2000 chars, one line. An empty
 /// result means the sentence is deleted.
 pub fn utterance_text(raw: &str) -> Result<String, ValidationError> {
@@ -387,5 +402,11 @@ mod tests {
             }
         );
         assert_eq!(err.to_string(), "热词最多 5000 个，现在有 5001 个");
+    }
+
+    #[test]
+    fn people_one_per_line() {
+        assert_eq!(people(" 老张 \n\nFox\r\nfox\n").unwrap(), ["老张", "Fox"]);
+        assert!(people(&format!("老张\n{}", n('长', 33))).is_err());
     }
 }

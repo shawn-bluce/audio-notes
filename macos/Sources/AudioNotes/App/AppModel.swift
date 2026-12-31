@@ -3,7 +3,7 @@ import AudioNotesCore
 import Observation
 import SwiftUI
 
-enum Page { case recordings, hotwords, ai, settings }
+enum Page { case recordings, hotwords, people, ai, settings }
 
 /// A message at the bottom of the window.
 struct Notice: Identifiable, Equatable {
@@ -37,6 +37,7 @@ final class AppModel {
     private(set) var tags: [TagCount] = []
     private(set) var settings: SettingsInfo
     private(set) var hotwords: [String] = []
+    private(set) var people: [PersonInfo] = []
     /// Recordings waiting for recognition; nil when there are none.
     private(set) var queue: QueueInfo?
     private(set) var recorder = RecorderState.idle
@@ -60,7 +61,9 @@ final class AppModel {
     var isSearching = false
 
     /// The text in the hotword field.
-    var hotwordQuery = "" { didSet { addPastedLines() } }
+    var hotwordQuery = "" { didSet { addPastedLines(hotwordQuery, addHotwords) } }
+    /// The text in the field for people.
+    var personQuery = "" { didSet { addPastedLines(personQuery, addPeople) } }
     /// All hotwords as text while they are edited that way.
     var hotwordsText: String?
     /// The AI tool whose instructions the settings show.
@@ -135,6 +138,7 @@ final class AppModel {
         update(\.tags, core.tagCounts())
         update(\.settings, core.settings())
         update(\.hotwords, core.hotwords())
+        update(\.people, core.people())
         update(\.queue, core.queue())
         if let tagFilter, !tags.contains(where: { $0.tag == tagFilter }) { self.tagFilter = nil }
         if libraryState == .ready, let recording, !recording.reload() { self.recording = nil }
@@ -392,21 +396,31 @@ final class AppModel {
     }
 
     /// Several pasted lines are several words, not a search.
-    private func addPastedLines() {
-        let text = hotwordQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func addPastedLines(_ text: String, _ add: @escaping @MainActor (String) -> Void) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // Later: the field ignores a change made while it reports its own.
-        if text.contains(where: \.isNewline) { Task { addHotwords(text) } }
+        if text.contains(where: \.isNewline) { Task { add(text) } }
     }
 
     func removeHotword(_ word: String) {
+        remove(word) {
+            try $0.removeHotword(word: word)
+        } undo: {
+            try $0.restoreHotword(word: word, at: $1)
+        }
+    }
+
+    /// Removes from a list, and offers to put it back where it was.
+    private func remove(
+        _ name: String, _ work: @escaping @Sendable (AppCore) throws -> UInt32,
+        undo: @escaping @Sendable (AppCore, UInt32) throws -> Void
+    ) {
         let core = core
         Task {
             do {
-                let at = try await inOrder { try core.removeHotword(word: word) }
-                let undo = Notice.Action(title: "撤销") { [self] in
-                    write { try $0.restoreHotword(word: word, at: at) }
-                }
-                show(.info, "已删除“\(word)”", action: undo)
+                let at = try await inOrder { try work(core) }
+                let undo = Notice.Action(title: "撤销") { [self] in write { try undo($0, at) } }
+                show(.info, "已删除“\(name)”", action: undo)
             } catch {
                 show(.error, error.reason)
             }
@@ -424,6 +438,21 @@ final class AppModel {
             _ = try $0.saveHotwords(text: text)
         } then: { [self] in
             hotwordsText = nil
+        }
+    }
+
+    // MARK: People
+
+    func addPeople(_ text: String) {
+        write { _ = try $0.addPeople(text: text) }
+        personQuery = ""
+    }
+
+    func removePerson(_ name: String) {
+        remove(name) {
+            try $0.removePerson(name: name)
+        } undo: {
+            try $0.restorePerson(name: name, at: $1)
         }
     }
 

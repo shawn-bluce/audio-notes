@@ -23,7 +23,7 @@ crates/
   core/      an-core      Pure logic, no IO: model types (Utterance, Summary, Speakers, Source),
                           validate, tags, transcript (TranscriptView: overrides, speaker
                           numbering/labels), textfmt, search, export (Markdown), summary_input,
-                          fix (misheard hotwords, by pinyin), day (list dates and groups),
+                          fix (misheard hotwords, by pinyin), people (参会人: same name = same person, pinyin search), day (list dates and groups),
                           api (models, efforts and audio formats the services accept; defined only there).
   store/     an-store     The iCloud library: paths, protocol v1 types, atomic writes, scan into
                           an in-memory index, conflict copies, FSEvents watcher, iCloud download,
@@ -56,6 +56,7 @@ library.json      {"version":1}  (refuse to open a newer version)
 settings.json     {auto_transcribe, auto_summarize, model, effort, default_template}  lenient parse,
                   defaults on junk
 hotwords.txt      one per line
+people.txt        one name per line: people added by hand. Everyone else comes from the names in edits.json
 recordings/<id>/  id = YYYYMMDD-HHMMSS-xxxxxx (local time + random), never renamed
   audio.<ext>     immutable once written
   meta.json       title, title_manual, created_at (RFC3339 + offset), duration_ms, source

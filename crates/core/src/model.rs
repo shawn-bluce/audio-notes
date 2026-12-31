@@ -67,6 +67,18 @@ pub struct Speakers {
     pub merges: BTreeMap<String, String>,
 }
 
+/// How to take a merge of two speakers back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeUndo {
+    pub from: String,
+    pub into: String,
+    /// `from`'s name before.
+    pub name: Option<String>,
+    pub was_me: bool,
+    /// Who was merged into `from` before.
+    pub moved: Vec<String>,
+}
+
 /// Per-sentence corrections: utterance index -> corrected text. An empty
 /// string means the sentence was deleted. The original utterances are never
 /// modified.
@@ -271,6 +283,39 @@ impl Speakers {
         self.name(root).is_some() || self.is_me(root) || !self.merged_into(root).is_empty()
     }
 
+    /// Like [`Self::merge`], but tells how to take it back.
+    pub fn merge_undoably(&mut self, from: &str, into: &str) -> Option<MergeUndo> {
+        let from = self.resolve(from).to_owned();
+        let undo = MergeUndo {
+            into: self.resolve(into).to_owned(),
+            name: self.name(&from).map(str::to_owned),
+            was_me: self.is_me(&from),
+            moved: self
+                .merged_into(&from)
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            from,
+        };
+        self.merge(&undo.from, &undo.into).then_some(undo)
+    }
+
+    /// Takes a merge back. What was changed since then stays.
+    pub fn undo_merge(&mut self, undo: &MergeUndo) {
+        if self.merges.remove(&undo.from).is_none() {
+            return;
+        }
+        for id in &undo.moved {
+            if self.merges.contains_key(id) {
+                self.merges.insert(id.clone(), undo.from.clone());
+            }
+        }
+        self.set_name(&undo.from, undo.name.clone());
+        if undo.was_me && self.is_me(&undo.into) {
+            self.set_me(Some(&undo.from));
+        }
+    }
+
     /// Restores `speaker` (resolved) and everyone merged into it to what the
     /// ASR returned: no names, not "我", merges undone.
     pub fn reset(&mut self, speaker: &str) {
@@ -321,6 +366,22 @@ impl Speakers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_merge_can_be_taken_back() {
+        let mut s = speakers(&[("1", "老张"), ("2", "小李")], Some("2"));
+        s.merge("3", "2");
+        let before = s.clone();
+        let undo = s.merge_undoably("2", "1").unwrap();
+        assert!(s.is_me("1") && s.resolve("3") == "1");
+        assert_eq!(s.merge_undoably("3", "1"), None);
+        s.undo_merge(&undo);
+        assert_eq!(s, before);
+        // Too late: they were restored meanwhile.
+        s.reset_all();
+        s.undo_merge(&undo);
+        assert!(s.is_default());
+    }
 
     fn speakers(names: &[(&str, &str)], me: Option<&str>) -> Speakers {
         Speakers {

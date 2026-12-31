@@ -11,6 +11,7 @@
 //!   characters.
 //! - [`api`]: what the speech recognizer and the summarizer accept.
 //! - [`day`]: dates relative to today, for lists.
+//! - [`people`]: who takes part in recordings, and finding them by name.
 //! - [`textfmt`]: dates with weekdays, `m:ss` clocks, one-line fields.
 //! - [`search`]: keyword search with highlighted snippets.
 //! - [`export`]: Markdown export and its default file name.
@@ -22,6 +23,7 @@ pub mod day;
 pub mod export;
 pub mod fix;
 pub mod model;
+pub mod people;
 pub mod search;
 pub mod summary_input;
 pub mod tags;

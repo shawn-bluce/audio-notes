@@ -354,36 +354,32 @@ fn speakers() {
     let run = || "run1".to_string();
     let t = a.transcript(&id);
     assert!(t.speakers_untouched());
-    let check = t.check_name("1".into(), " 小明 ".into()).unwrap();
-    assert_eq!(
-        (check.name.as_deref(), check.conflict),
-        (Some("小明"), None)
-    );
-    assert_eq!(t.check_name("1".into(), " ".into()).unwrap().name, None);
-    assert!(t.check_name("1".into(), "长".repeat(99)).is_err());
-
-    a.core
-        .set_speaker_name(id.clone(), run(), "1".into(), Some("小明".into()))
-        .unwrap();
+    let name = |speaker: &str, name: &str| {
+        a.core
+            .name_speaker(id.clone(), run(), speaker.into(), name.into())
+    };
+    let labels = || -> Vec<_> {
+        let speakers = a.transcript(&id).speakers();
+        speakers.into_iter().map(|s| s.label).collect()
+    };
+    assert!(name("1", &"长".repeat(99)).is_err());
+    assert_eq!(name("1", " Fox ").unwrap(), None);
     a.core.toggle_me(id.clone(), run(), "2".into()).unwrap();
-    let t = a.transcript(&id);
-    let labels: Vec<_> = t.speakers().into_iter().map(|s| s.label).collect();
-    assert_eq!(labels, ["小明", "我", "说话人 3"]);
-    // Same name, or the label of someone else: offer to merge.
-    let c = t.check_name("3".into(), "小明".into()).unwrap().conflict;
-    assert_eq!(c.unwrap().id, "1");
-    let c = t.check_name("3".into(), "我".into()).unwrap().conflict;
-    assert_eq!(c.unwrap().id, "2");
-    assert!(
-        t.check_name("1".into(), "小明".into())
-            .unwrap()
-            .conflict
-            .is_none()
-    );
+    assert_eq!(labels(), ["Fox", "我", "说话人 3"]);
+    // Only the spelling changes; blank clears.
+    assert_eq!(name("1", "fox").unwrap(), None);
+    assert_eq!(labels()[0], "fox");
+    name("1", " ").unwrap();
+    assert_eq!(labels()[0], "说话人 1");
+    name("1", "小明").unwrap();
 
-    a.core
-        .merge_speakers(id.clone(), run(), "3".into(), "1".into())
-        .unwrap();
+    // Same name, or the label of someone else: the same person.
+    let merge = name("3", "我").unwrap().unwrap();
+    assert_eq!(merge.label, "我");
+    assert_eq!(labels(), ["小明", "我"]);
+    a.core.undo_merge(id.clone(), run(), merge).unwrap();
+    assert_eq!(labels(), ["小明", "我", "说话人 3"]);
+    assert_eq!(name("3", "小明").unwrap().unwrap().into, "1");
     let s = a.transcript(&id).speakers();
     assert_eq!((s.len(), s[0].merged, s[0].marked), (2, 1, true));
     a.core.toggle_me(id.clone(), run(), "2".into()).unwrap();
@@ -392,6 +388,67 @@ fn speakers() {
     assert!(a.transcript(&id).speakers_untouched());
     let stale = a.core.reset_all_speakers(id, "old".into());
     assert!(reason(stale).contains("转写已经更新"));
+}
+
+#[test]
+fn people_are_known_by_name() {
+    let a = app();
+    let (one, two) = (a.add("周会"), a.add("评审"));
+    let name = |id: &str, speaker: &str, name: &str| {
+        a.core
+            .name_speaker(id.into(), "run1".into(), speaker.into(), name.into())
+            .unwrap()
+    };
+    assert_eq!(a.core.add_people("Fox\n老张\r\n\nfox".into()), Ok(2));
+    name(&one, "1", "老李");
+    // Written as they are known.
+    name(&one, "2", "FOX");
+    name(&two, "1", "fox");
+    let known = |a: &App| -> Vec<_> {
+        let people = a.core.people().into_iter();
+        people
+            .map(|p| (p.name, p.recordings, p.can_remove))
+            .collect()
+    };
+    assert_eq!(
+        known(&a),
+        [
+            ("Fox".to_string(), 2, false),
+            ("老李".into(), 1, false),
+            ("老张".into(), 0, true)
+        ]
+    );
+    // Nobody twice, neither from the list nor from a recording.
+    assert_eq!(a.core.add_people("老李\n FOX".into()), Ok(0));
+
+    let look = a.core.people_lookup("lz".into());
+    assert_eq!((look.matches.len(), look.can_add), (1, true));
+    assert!(!a.core.people_lookup("老张".into()).can_add);
+    let at = a.core.remove_person("老张".into()).unwrap();
+    assert_eq!(known(&a).len(), 2);
+    a.core.restore_person("老张".into(), at).unwrap();
+    assert_eq!(a.lib().people(), ["Fox", "老张"]);
+
+    let suggest = |speaker: &str, text: &str| {
+        let s = a
+            .core
+            .suggest_people(one.clone(), speaker.into(), text.into());
+        let people = s.people.into_iter();
+        let people: Vec<_> = people.map(|p| (p.name, p.merges)).collect();
+        (people, s.is_search)
+    };
+    let (fox, li, zhang) = (
+        ("Fox".to_string(), true),
+        ("老李".to_string(), true),
+        ("老张".to_string(), false),
+    );
+    let all = vec![fox.clone(), li.clone(), zhang.clone()];
+    assert_eq!(suggest("3", ""), (all, false));
+    assert_eq!(suggest("3", "laozh"), (vec![zhang.clone()], true));
+    assert_eq!(suggest("3", "老"), (vec![li, zhang.clone()], false));
+    assert_eq!(suggest("3", "新人"), (vec![], false));
+    // Their own name is where the field starts, not a search.
+    assert_eq!(suggest("1", "老李"), (vec![fox, zhang], false));
 }
 
 #[test]

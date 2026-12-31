@@ -31,7 +31,7 @@ pub const JOB: &str = "job.json";
 /// `meta.json` exists. Only that device may clean the folder up.
 const OWNER: &str = ".owner";
 const RECORDING_FILES: [&str; 5] = [META, TRANSCRIPT, EDITS, SUMMARY, JOB];
-const ROOT_FILES: [&str; 2] = ["settings.json", "hotwords.txt"];
+const ROOT_FILES: [&str; 3] = ["settings.json", "hotwords.txt", "people.txt"];
 /// Folders without meta.json older than this are cleaned up by their owner.
 const ORPHAN_AGE: Duration = Duration::from_secs(3600);
 const TEMP_AGE: Duration = Duration::from_secs(60);
@@ -145,6 +145,7 @@ pub enum LibraryEvent {
     Removed(String),
     Settings,
     Hotwords,
+    People,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -166,6 +167,7 @@ pub struct Library {
     device: DeviceInfo,
     index: RwLock<BTreeMap<String, Arc<Recording>>>,
     hotwords: RwLock<Vec<String>>,
+    people: RwLock<Vec<String>>,
     settings: RwLock<Settings>,
     locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     root_lock: Mutex<()>,
@@ -182,7 +184,8 @@ impl Library {
         resolve_conflicts(&paths.root, &ROOT_FILES);
         let lib = Arc::new(Library {
             settings: RwLock::new(read_settings(&paths.settings())),
-            hotwords: RwLock::new(read_hotwords(&paths.hotwords())),
+            hotwords: RwLock::new(read_lines(&paths.hotwords())),
+            people: RwLock::new(read_lines(&paths.people())),
             paths,
             device,
             index: RwLock::new(BTreeMap::new()),
@@ -239,6 +242,11 @@ impl Library {
 
     pub fn hotwords(&self) -> Vec<String> {
         self.hotwords.read().unwrap().clone()
+    }
+
+    /// The people added by hand; [`an_core::people`] adds those in recordings.
+    pub fn people(&self) -> Vec<String> {
+        self.people.read().unwrap().clone()
     }
 
     /// Full rescan of `recordings/`.
@@ -314,16 +322,28 @@ impl Library {
     }
 
     pub fn reload_hotwords(&self) {
+        self.reload_lines(
+            &self.paths.hotwords(),
+            &self.hotwords,
+            LibraryEvent::Hotwords,
+        );
+    }
+
+    pub fn reload_people(&self) {
+        self.reload_lines(&self.paths.people(), &self.people, LibraryEvent::People);
+    }
+
+    fn reload_lines(&self, path: &Path, list: &RwLock<Vec<String>>, event: LibraryEvent) {
         resolve_conflicts(&self.paths.root, &ROOT_FILES);
-        let h = read_hotwords(&self.paths.hotwords());
+        let new = read_lines(path);
         let changed = {
-            let mut cur = self.hotwords.write().unwrap();
-            let changed = *cur != h;
-            *cur = h;
+            let mut cur = list.write().unwrap();
+            let changed = *cur != new;
+            *cur = new;
             changed
         };
         if changed {
-            self.emit(LibraryEvent::Hotwords);
+            self.emit(event);
         }
     }
 
@@ -480,14 +500,21 @@ impl Library {
     }
 
     pub fn set_hotwords(&self, words: &[String]) -> StoreResult<()> {
-        let _g = guard(&self.root_lock);
-        let mut text = words.join("\n");
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        write_atomic(&self.paths.hotwords(), text.as_bytes())?;
-        drop(_g);
+        self.write_lines(&self.paths.hotwords(), words)?;
         self.reload_hotwords();
+        Ok(())
+    }
+
+    pub fn set_people(&self, names: &[String]) -> StoreResult<()> {
+        self.write_lines(&self.paths.people(), names)?;
+        self.reload_people();
+        Ok(())
+    }
+
+    fn write_lines(&self, path: &Path, lines: &[String]) -> StoreResult<()> {
+        let _g = guard(&self.root_lock);
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        write_atomic(path, text.as_bytes())?;
         Ok(())
     }
 
@@ -696,7 +723,7 @@ fn read_settings(path: &Path) -> Settings {
         .unwrap_or_default()
 }
 
-fn read_hotwords(path: &Path) -> Vec<String> {
+fn read_lines(path: &Path) -> Vec<String> {
     let text = fs::read_to_string(path).unwrap_or_default();
     let mut seen = std::collections::HashSet::new();
     text.lines()

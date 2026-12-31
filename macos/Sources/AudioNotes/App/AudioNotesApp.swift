@@ -60,6 +60,7 @@ private struct AppCommands: Commands {
         CommandGroup(replacing: .appSettings) {
             Button("设置…") { MainWindow.open(.settings) }.keyboardShortcut(",")
             Button("热词…") { MainWindow.open(.hotwords) }
+            Button("参会人…") { MainWindow.open(.people) }
         }
         CommandGroup(replacing: .newItem) {
             Button(app.recorder == .idle ? "开始录音" : "结束录音") { app.toggleRecording() }

@@ -19,36 +19,13 @@ private struct WordChips: View {
     @Environment(AppModel.self) private var app
     /// Not shown directly: a change makes the view look them up again.
     let words: [String]
-    @FocusState private var isFocused: Bool
 
     var body: some View {
         @Bindable var app = app
         let lookup = app.core.hotwordLookup(query: app.hotwordQuery)
-        HStack(spacing: 8) {
-            PlainField("查找，或输入新词按回车添加", text: $app.hotwordQuery)
-                .font(.system(size: 15))
-                .focused($isFocused)
-                .onSubmit {
-                    if lookup.canAdd { app.addHotwords(app.hotwordQuery) }
-                    isFocused = true
-                }
-                .onExitCommand { app.hotwordQuery = "" }
-                .padding(.horizontal, 16)
-                .frame(height: 44)
-                .rounded(Theme.fill, 22)
-            Button {
-                app.addHotwords(app.hotwordQuery)
-            } label: {
-                Text("添加")
-                    .fontWeight(.semibold)
-                    .foregroundStyle(lookup.canAdd ? .white : Theme.sub)
-                    .padding(.horizontal, 22)
-                    .frame(height: 44)
-            }
-            .buttonStyle(FilledButton(color: lookup.canAdd ? Theme.btn : Theme.fill, radius: 22))
-            .allowsHitTesting(lookup.canAdd)
+        AddField("查找，或输入新词按回车添加", text: $app.hotwordQuery, canAdd: lookup.canAdd) {
+            app.addHotwords(app.hotwordQuery)
         }
-        .onAppear { isFocused = true }
         HStack {
             Text(lookup.info)
             Spacer()
@@ -63,7 +40,7 @@ private struct WordChips: View {
         .foregroundStyle(Theme.sub)
         FlowLayout(spacing: 8) {
             ForEach(lookup.matches, id: \.self) { word in
-                WordChip(word: word, isExact: word.lowercased() == app.hotwordQuery.lowercased()) {
+                ListChip(text: word, isExact: word.lowercased() == app.hotwordQuery.lowercased()) {
                     app.removeHotword(word)
                 }
             }
@@ -71,33 +48,80 @@ private struct WordChips: View {
     }
 }
 
-private struct WordChip: View {
-    let word: String
+/// Finds something in a list, or adds it.
+struct AddField: View {
+    let prompt: String
+    @Binding var text: String
+    let canAdd: Bool
+    let add: () -> Void
+    @FocusState private var isFocused: Bool
+
+    init(_ prompt: String, text: Binding<String>, canAdd: Bool, add: @escaping () -> Void) {
+        self.prompt = prompt
+        _text = text
+        self.canAdd = canAdd
+        self.add = add
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            PlainField(prompt, text: $text)
+                .font(.system(size: 15))
+                .focused($isFocused)
+                .onSubmit {
+                    if canAdd { add() }
+                    isFocused = true
+                }
+                .onExitCommand { text = "" }
+                .padding(.horizontal, 16)
+                .frame(height: 44)
+                .rounded(Theme.fill, 22)
+            Button(action: add) {
+                Text("添加")
+                    .fontWeight(.semibold)
+                    .foregroundStyle(canAdd ? .white : Theme.sub)
+                    .padding(.horizontal, 22)
+                    .frame(height: 44)
+            }
+            .buttonStyle(FilledButton(color: canAdd ? Theme.btn : Theme.fill, radius: 22))
+            .allowsHitTesting(canAdd)
+        }
+        .onAppear { isFocused = true }
+    }
+}
+
+/// One of a list, which can be deleted unless `remove` is nil.
+struct ListChip: View {
+    let text: String
+    var note: String?
     let isExact: Bool
-    let remove: () -> Void
+    let remove: (() -> Void)?
     @State private var isHovered = false
 
     var body: some View {
-        Text(word)
-            .lineLimit(1)
-            .padding(.horizontal, 14)
-            .frame(height: 34)
-            .rounded(isExact ? Theme.fill2 : Theme.fill, 17)
-            .overlay(alignment: .trailing) {
-                if isHovered {
-                    Button("删除 \(word)", systemImage: "xmark", action: remove)
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.plain)
-                        .font(.system(size: 10, weight: .medium))
-                        .frame(width: 30, height: 34)
-                        .contentShape(.rect)
-                        .rounded(Theme.fill2, 17)
-                        .help("删除 \(word)")
-                }
+        HStack(spacing: 8) {
+            Text(text)
+            if let note { Text(note).font(.system(size: 12)).foregroundStyle(Theme.sub) }
+        }
+        .lineLimit(1)
+        .padding(.horizontal, 14)
+        .frame(height: 34)
+        .rounded(isExact ? Theme.fill2 : Theme.fill, 17)
+        .overlay(alignment: .trailing) {
+            if isHovered, let remove {
+                Button("删除 \(text)", systemImage: "xmark", action: remove)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10, weight: .medium))
+                    .frame(width: 30, height: 34)
+                    .contentShape(.rect)
+                    .rounded(Theme.fill2, 17)
+                    .help("删除 \(text)")
             }
-            .onHover { isHovered = $0 }
-            .contextMenu { Button("删除", action: remove) }
-            .accessibilityAction(named: "删除", remove)
+        }
+        .onHover { isHovered = $0 }
+        .contextMenu { if let remove { Button("删除", action: remove) } }
+        .accessibilityAction(named: "删除") { remove?() }
     }
 }
 

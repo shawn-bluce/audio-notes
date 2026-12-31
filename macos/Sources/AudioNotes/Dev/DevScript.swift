@@ -54,7 +54,7 @@ enum DevScript {
             try? await Task.sleep(for: .milliseconds(200))
             say("focussearch \(app.isSearching)")
         case "page":
-            let pages: [String: Page] = ["hotwords": .hotwords, "ai": .ai, "settings": .settings]
+            let pages: [String: Page] = ["hotwords": .hotwords, "people": .people, "ai": .ai, "settings": .settings]
             app.show(pages[arg] ?? .recordings)
         case "agent": app.agent = arg
         case "tab": model?.tab = arg == "transcript" ? .transcript : .summary
@@ -87,9 +87,10 @@ enum DevScript {
             guard let model, let s = speaker(parts[0]) else { return }
             model.editSpeaker(s)
             if parts.count > 1 {
-                model.speakerEdit?.text = parts[1]
-                model.saveSpeakerName()
+                model.nameSpeaker(parts[1])
             }
+        case "speakertype": model?.typeSpeakerName(arg)
+        case "speakerleave": model?.leaveSpeakerEdit()
         case "speakerme": if let s = speaker(arg) { model?.toggleMe(s.id) }
         case "speakerstep": model?.step(forward: arg != "prev")
         case "speakeronly": model?.focusOnly = on
@@ -107,6 +108,9 @@ enum DevScript {
             }
         case "press": press(arg)
         case "hotwordquery": app.hotwordQuery = arg
+        case "personquery": app.personQuery = arg
+        case "addpeople": app.addPeople(arg.replacing("\\n", with: "\n"))
+        case "removeperson": app.removePerson(arg)
         case "addhotwords": app.addHotwords(arg.replacing("\\n", with: "\n"))
         case "removehotword": app.removeHotword(arg)
         case "bulk":  // TEXT, or nothing to open the editor
@@ -158,6 +162,12 @@ enum DevScript {
             let views = sequence(first: frame.hitTest(point)) { $0?.superview }.compactMap { $0 }
             say("hit \(arg): \(views.prefix(5).map { "\(type(of: $0))".prefix(60) }.joined(separator: " < "))")
         case "key": key(arg)
+        case "focusfield": focusField()
+        case "windows":  // Where typing goes.
+            for window in NSApp.windows where window.isVisible && window.level != .statusBar {
+                let focus = window.firstResponder.map { "\(type(of: $0))" } ?? "-"
+                say("window \(type(of: window)) key=\(window.isKeyWindow) active=\(NSApp.isActive) focus=\(focus)")
+            }
         case "type":  // Pasted into the field that has the cursor.
             let board = NSPasteboard.withUniqueName()
             board.setString(arg.replacing("\\n", with: "\n"), forType: .string)
@@ -213,7 +223,8 @@ enum DevScript {
             selected=\(model?.detail.title ?? "-") tab=\(model.map { "\($0.tab)" } ?? "-") \
             speakers=\(model?.speakers.map(\.label) ?? []) focus=\(model?.focusedSpeaker ?? "-") \
             active=\(model?.activeSentence ?? -1) playing=\(app.player.isPlaying) at=\(app.player.positionMs) \
-            question=\(app.confirmation?.title ?? model?.merge.map { "merge \($0.name)" } ?? "-")
+            question=\(app.confirmation?.title ?? "-") people=\(app.people.map(\.name)) \
+            suggested=\(model?.speakerEdit?.suggestions.people.map(\.name) ?? []) choice=\(model?.speakerEdit?.choice ?? -1)
             """)
     }
 
@@ -276,9 +287,25 @@ enum DevScript {
         button.performClick(nil)
     }
 
-    /// esc, space, up, down, return or cmd-return, sent to the front window.
+    private static var popover: NSWindow? {
+        MainWindow.window?.childWindows?.first { $0 != MainWindow.window?.attachedSheet }
+    }
+
+    /// Puts the cursor into the field of an open popover, which happens by
+    /// itself only in the active app. Keys can then be tried in the background.
+    private static func focusField() {
+        func find(_ view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField, field.isEditable { return field }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        let field = popover?.contentView.flatMap(find)
+        say("focusfield \(field.map { popover?.makeFirstResponder($0) == true } ?? false)")
+    }
+
+    /// esc, space, up, down, return or cmd-return, sent to where typing goes:
+    /// an open popover, or else the front window.
     private static func key(_ name: String) {
-        guard let window = front else { return }
+        guard let window = popover ?? front else { return }
         let keys: [String: (UInt16, String)] = [
             "esc": (53, "\u{1b}"), "space": (49, " "), "down": (125, "\u{F701}"), "up": (126, "\u{F700}"),
         ]
@@ -309,7 +336,6 @@ enum DevScript {
     /// Writes NAME.png, and NAME-sheet.png if a sheet or alert is open,
     /// NAME-popover.png for a popover.
     private static func snapshot(_ name: String) {
-        let popover = MainWindow.window?.childWindows?.first { $0 != MainWindow.window?.attachedSheet }
         for (window, suffix) in [
             (MainWindow.window, ""), (MainWindow.window?.attachedSheet, "-sheet"), (popover, "-popover"),
         ] {

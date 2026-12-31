@@ -1,7 +1,7 @@
 import AudioNotesCore
 import SwiftUI
 
-/// The settings and, next to them, the hotwords and how to connect AI tools.
+/// The settings and, next to them, the hotwords, the people and how to connect AI tools.
 /// Everything is saved at once.
 struct SettingsView: View {
     @Environment(AppModel.self) private var app
@@ -11,10 +11,11 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 24) {
                 Text("设置").font(.system(size: 26, weight: .bold)).frame(height: 36).accessibilityAddTraits(.isHeader)
                 Segments(
-                    items: [(Page.settings, "通用"), (.hotwords, "热词"), (.ai, "AI")],
+                    items: [(Page.settings, "通用"), (.hotwords, "热词"), (.people, "参会人"), (.ai, "AI")],
                     selection: Binding(get: { app.page }, set: { app.show($0) }))
                 switch app.page {
                 case .hotwords: HotwordsView()
+                case .people: PeopleView()
                 case .ai: AgentsView()
                 default: GeneralSettings()
                 }

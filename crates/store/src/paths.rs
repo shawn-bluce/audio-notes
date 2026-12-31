@@ -74,6 +74,9 @@ impl LibraryPaths {
     pub fn settings(&self) -> PathBuf {
         self.root.join("settings.json")
     }
+    pub fn people(&self) -> PathBuf {
+        self.root.join("people.txt")
+    }
     pub fn hotwords(&self) -> PathBuf {
         self.root.join("hotwords.txt")
     }

@@ -22,6 +22,7 @@ pub(crate) enum Target {
     AllRecordings,
     Settings,
     Hotwords,
+    People,
 }
 
 pub(crate) fn classify(root: &Path, path: &Path) -> Option<Target> {
@@ -37,6 +38,7 @@ pub(crate) fn classify(root: &Path, path: &Path) -> Option<Target> {
         [] => Some(Target::AllRecordings),
         [name] if name.starts_with("settings") && name.ends_with(".json") => Some(Target::Settings),
         [name] if name.starts_with("hotwords") && name.ends_with(".txt") => Some(Target::Hotwords),
+        [name] if name.starts_with("people") && name.ends_with(".txt") => Some(Target::People),
         ["recordings"] => Some(Target::AllRecordings),
         ["recordings", id, ..] if !id.starts_with('.') => Some(Target::Recording(id.to_string())),
         _ => None,
@@ -107,6 +109,7 @@ fn run(
                 Target::Recording(id) => lib.reload(&id),
                 Target::Settings => lib.reload_settings(),
                 Target::Hotwords => lib.reload_hotwords(),
+                Target::People => lib.reload_people(),
                 Target::AllRecordings => {}
             }
         }
@@ -140,6 +143,10 @@ mod tests {
         assert_eq!(
             classify(root, Path::new("/lib/hotwords.txt")),
             Some(Target::Hotwords)
+        );
+        assert_eq!(
+            classify(root, Path::new("/lib/people 2.txt")),
+            Some(Target::People)
         );
         assert_eq!(classify(root, Path::new("/lib/library.json")), None);
         assert_eq!(classify(root, Path::new("/other/x")), None);

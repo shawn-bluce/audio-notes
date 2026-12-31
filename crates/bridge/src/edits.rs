@@ -31,7 +31,7 @@ pub struct HotwordsCheck {
 
 impl AppCore {
     /// Runs a library write; a failure reads "`what`失败：…".
-    fn write(
+    pub(crate) fn write(
         &self,
         what: &str,
         f: impl FnOnce(&Library) -> Result<(), StoreError>,
@@ -63,7 +63,7 @@ impl AppCore {
         })
     }
 
-    fn write_speakers(
+    pub(crate) fn write_speakers(
         &self,
         id: &str,
         run: &str,
@@ -236,36 +236,11 @@ impl AppCore {
         })
     }
 
-    /// Names a speaker (`None` restores "说话人 N"). Validate the name with
-    /// [`crate::Transcript::check_name`] first.
-    pub fn set_speaker_name(
-        &self,
-        id: String,
-        run: String,
-        speaker: String,
-        name: Option<String>,
-    ) -> AppResult<()> {
-        self.write_speakers(&id, &run, "命名说话人", |s| s.set_name(&speaker, name))
-    }
-
     /// Marks the speaker as "我", or unmarks them if they already are.
     pub fn toggle_me(&self, id: String, run: String, speaker: String) -> AppResult<()> {
         self.write_speakers(&id, &run, "标记“我”", |s| {
             let me = (!s.is_me(&speaker)).then_some(speaker.as_str());
             s.set_me(me);
-        })
-    }
-
-    /// From now on `from` counts as `into`.
-    pub fn merge_speakers(
-        &self,
-        id: String,
-        run: String,
-        from: String,
-        into: String,
-    ) -> AppResult<()> {
-        self.write_speakers(&id, &run, "合并说话人", |s| {
-            s.merge(&from, &into);
         })
     }
 

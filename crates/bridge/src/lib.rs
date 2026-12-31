@@ -19,6 +19,7 @@ mod edits;
 mod keys;
 mod logging;
 mod notify;
+mod people;
 mod probe;
 mod session;
 mod transcript;
@@ -32,8 +33,9 @@ pub use app::{AppCore, AppEvent, AppListener, LibraryState, NoticeKind};
 pub use edits::{HotwordLookup, HotwordsCheck};
 pub use keys::KeyKind;
 pub use notify::{NotifyTarget, StageNotice};
+pub use people::{PeopleLookup, PeopleSuggestions, PersonInfo, PersonSuggestion, SpeakerMerge};
 pub use session::{LiveStatus, RecorderState, SilentWarning};
-pub use transcript::{NameCheck, SentenceInfo, SpeakerInfo, SpeakerProgress, Transcript};
+pub use transcript::{SentenceInfo, SpeakerInfo, SpeakerProgress, Transcript};
 pub use views::*;
 
 /// A refused or failed operation, with a readable Chinese reason.

@@ -29,8 +29,6 @@ final class RecordingModel {
     var titleDraft: String?
     var sentenceEdit: SentenceEdit?
     var speakerEdit: SpeakerEdit?
-    /// Asks what to do about a name that another speaker already has.
-    var merge: MergeQuestion?
 
     struct SentenceEdit: Equatable {
         let index: UInt32
@@ -44,12 +42,10 @@ final class RecordingModel {
         let sentence: UInt32?
         let run: String
         var text: String
-    }
-    struct MergeQuestion: Equatable {
-        let from: SpeakerInfo
-        let into: SpeakerInfo
-        let name: String
-        let run: String
+        /// Who it could be.
+        var suggestions: PeopleSuggestions
+        /// The suggestion that Return takes, instead of the text.
+        var choice: Int?
     }
 
     /// A sentence on screen.
@@ -103,7 +99,6 @@ final class RecordingModel {
         let run = detail.canEdit ? detail.transcript?.runId() : nil
         if let edit = sentenceEdit, edit.run != run { sentenceEdit = nil }
         if let edit = speakerEdit, edit.run != run { speakerEdit = nil }
-        if let merge, merge.run != run { self.merge = nil }
         // The focused speaker may have been merged away.
         if let focusedSpeaker, !speakers.contains(where: { $0.id == focusedSpeaker }) {
             self.focusedSpeaker = nil
@@ -188,40 +183,63 @@ final class RecordingModel {
 
     func editSpeaker(_ s: SpeakerInfo, at sentence: UInt32? = nil) {
         guard detail.canEdit else { return }
-        speakerEdit = SpeakerEdit(speaker: s.id, sentence: sentence, run: run, text: s.name)
+        speakerEdit = SpeakerEdit(
+            speaker: s.id, sentence: sentence, run: run, text: s.name,
+            suggestions: app.core.suggestPeople(id: id, speaker: s.id, text: s.name))
     }
 
     func cancelSpeakerEdit() { speakerEdit = nil }
 
-    /// Saves the typed name, or asks when another speaker already has it.
-    func saveSpeakerName() {
-        guard let edit = speakerEdit, let transcript = detail.transcript else { return }
+    func typeSpeakerName(_ text: String) {
+        guard var edit = speakerEdit, edit.text != text else { return }
+        edit.text = text
+        edit.suggestions = app.core.suggestPeople(id: id, speaker: edit.speaker, text: text)
+        // "lz" is nobody's name: take whom it finds.
+        edit.choice = edit.suggestions.isSearch ? 0 : nil
+        speakerEdit = edit
+    }
+
+    /// Up from the first suggestion is back to the text.
+    func moveChoice(_ step: Int) {
+        guard let edit = speakerEdit, !edit.suggestions.people.isEmpty else { return }
+        let next = (edit.choice ?? -1) + step
+        speakerEdit?.choice = next < 0 ? nil : min(next, edit.suggestions.people.count - 1)
+    }
+
+    /// Takes the chosen person, or else the typed name.
+    func submitSpeakerName() {
+        guard let edit = speakerEdit else { return }
+        nameSpeaker(edit.choice.map { edit.suggestions.people[$0].name } ?? edit.text)
+    }
+
+    /// Leaving the editor keeps a typed name, but not what was only a search.
+    func leaveSpeakerEdit() {
+        guard let edit = speakerEdit else { return }
+        if edit.suggestions.isSearch { cancelSpeakerEdit() } else { nameSpeaker(edit.text) }
+    }
+
+    /// Ends the edit. A name that another speaker has makes them one person.
+    func nameSpeaker(_ name: String) {
+        guard let edit = speakerEdit else { return }
         speakerEdit = nil
-        guard speakers.first(where: { $0.id == edit.speaker })?.name != edit.text else { return }
-        do {
-            let check = try transcript.checkName(speaker: edit.speaker, raw: edit.text)
-            if let name = check.name, let other = check.conflict,
-                let this = speakers.first(where: { $0.id == edit.speaker })
-            {
-                merge = MergeQuestion(from: this, into: other, name: name, run: edit.run)
-            } else {
-                setName(edit.speaker, run: edit.run, name: check.name)
+        guard speakers.first(where: { $0.id == edit.speaker })?.name != name else { return }
+        let (id, core) = (id, app.core)
+        Task {
+            do {
+                let merge = try await inOrder {
+                    try core.nameSpeaker(id: id, run: edit.run, speaker: edit.speaker, name: name)
+                }
+                guard let merge else { return }
+                if focusedSpeaker == merge.from { focusedSpeaker = merge.into }
+                let undo = Notice.Action(title: "撤销") { [app] in
+                    app.write { try $0.undoMerge(id: id, run: edit.run, merge: merge) }
+                }
+                app.show(.info, "和“\(merge.label)”是同一个人，已合并", action: undo)
+            } catch {
+                app.show(.error, error.reason)
             }
-        } catch {
-            app.show(.error, error.reason)
         }
     }
-
-    private func setName(_ speaker: String, run: String, name: String?) {
-        write { try $0.setSpeakerName(id: $1, run: run, speaker: speaker, name: name) }
-    }
-
-    func mergeSpeakers(_ q: MergeQuestion) {
-        if focusedSpeaker == q.from.id { focusedSpeaker = q.into.id }
-        write { try $0.mergeSpeakers(id: $1, run: q.run, from: q.from.id, into: q.into.id) }
-    }
-
-    func keepApart(_ q: MergeQuestion) { setName(q.from.id, run: q.run, name: q.name) }
 
     func toggleMe(_ speaker: String) {
         let run = run
