@@ -2,6 +2,8 @@
 
 A macOS menu bar app for recording online meetings, transcribing them and writing AI summaries.
 
+<img src="docs/screenshot.png" width="1180" alt="The main window: the list of recordings, and the AI summary of a meeting with to-dos and things worth attention (sample data)">
+
 - **Recording.** One click in the menu bar records your microphone (left channel) and system audio (right channel) into a single stereo M4A. The recording follows device switches, survives crashes, and is saved automatically when the lid closes or the Mac goes to sleep.
 - **Transcription.** Uses Doubao (Volcengine) file transcription, with speaker separation and hotwords.
 - **AI summary.** DeepSeek writes a structured note addressed to you as "你": key points, conclusions, to-dos (yours first) and things worth your attention.
