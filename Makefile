@@ -29,10 +29,7 @@ bundle: build ## Build and sign dist/AudioNotes.app (SIGN_IDENTITY="AudioNotes D
 	scripts/bundle.sh $(RELEASE) $(MCP) $(VERSION) "$(SIGN_IDENTITY)"
 
 install: bundle ## Install AudioNotes.app into /Applications
-	@pkill -x audio-notes 2>/dev/null; sleep 1; true
-	rm -rf "$(INSTALL_DIR)/AudioNotes.app"
-	ditto "$(APP)" "$(INSTALL_DIR)/AudioNotes.app"
-	@echo "Installed $(INSTALL_DIR)/AudioNotes.app"
+	@scripts/install.sh "$(APP)" "$(INSTALL_DIR)"
 
 uninstall: ## Remove the installed app
 	rm -rf "$(INSTALL_DIR)/AudioNotes.app"

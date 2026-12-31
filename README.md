@@ -21,7 +21,7 @@ Requirements:
 ```bash
 mise install   # first time only: Rust
 make cert      # first time only: create the self-signed signing certificate "AudioNotes Dev"
-make install   # build, sign and copy to /Applications/AudioNotes.app
+make install   # build, sign and copy to /Applications/AudioNotes.app; quits the running app, but not while it records
 open /Applications/AudioNotes.app
 ```
 
