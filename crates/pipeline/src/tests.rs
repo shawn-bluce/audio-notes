@@ -1245,6 +1245,27 @@ fn unwritable_result_is_kept_and_written_later() {
     assert_eq!(mac.llm.count(), 1, "paid for once");
 }
 
+#[test]
+fn panic_in_a_step_fails_the_stage() {
+    let (_d, mac) = one_mac();
+    let id = mac.add_recording();
+    mac.transcribe(&id, speech());
+    let start = || mac.p.run_summary(&id, "", SummaryTemplate::Meeting);
+    start().unwrap();
+    // While it holds the recording's lock, which is worse.
+    let (lib, id2) = (mac.lib.clone(), id.clone());
+    *mac.llm.hook.lock().unwrap() = Some(Box::new(move || {
+        let _: Result<(), _> = lib.transaction(&id2, |_| panic!("a bug"));
+    }));
+    assert_eq!(mac.p.run_due(), 1);
+    let s = mac.job(&id).summary;
+    assert_eq!(s.state, StageState::Failed);
+    assert!(s.error.contains("内部出错"), "{}", s.error);
+    start().unwrap();
+    assert_eq!(mac.p.run_due(), 1);
+    assert_eq!(mac.job(&id).summary.state, StageState::Done);
+}
+
 // ----- lease: two Macs sharing one library -----
 
 fn two_macs() -> (tempfile::TempDir, Mac, Mac) {

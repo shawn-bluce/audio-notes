@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
 use std::time::{Duration, SystemTime};
 
 use an_core::export::ExportNote;
@@ -370,7 +370,7 @@ impl Library {
         f: impl FnOnce(&Txn) -> StoreResult<R>,
     ) -> StoreResult<R> {
         let lock = self.lock_for(id);
-        let _g = lock.lock().unwrap();
+        let _g = guard(&lock);
         let dir = self.paths.recording(id);
         if !dir.join(META).is_file() {
             return Err(StoreError::NotFound);
@@ -427,7 +427,7 @@ impl Library {
     /// Deletes a recording folder entirely.
     pub fn delete(&self, id: &str) -> StoreResult<()> {
         let lock = self.lock_for(id);
-        let _g = lock.lock().unwrap();
+        let _g = guard(&lock);
         let dir = self.paths.recording(id);
         if !dir.is_dir() {
             return Err(StoreError::NotFound);
@@ -475,7 +475,7 @@ impl Library {
     }
 
     pub fn set_hotwords(&self, words: &[String]) -> StoreResult<()> {
-        let _g = self.root_lock.lock().unwrap();
+        let _g = guard(&self.root_lock);
         let mut text = words.join("\n");
         if !text.is_empty() {
             text.push('\n');
@@ -489,7 +489,7 @@ impl Library {
     /// Read-modify-write of settings.json under the library lock, reading
     /// the file itself (not the cache) so concurrent changes aren't lost.
     pub fn update_settings(&self, f: impl FnOnce(&mut Settings)) -> StoreResult<()> {
-        let g = self.root_lock.lock().unwrap();
+        let g = guard(&self.root_lock);
         let mut s = read_settings(&self.paths.settings());
         f(&mut s);
         write_json(&self.paths.settings(), &s)?;
@@ -503,6 +503,12 @@ impl Library {
         read_json::<TranscriptFile>(&self.paths.recording(id).join(TRANSCRIPT))
             .map_err(StoreError::Invalid)
     }
+}
+
+/// Locks, also after a panic in another holder: these locks guard files, which
+/// are always replaced whole.
+fn guard(m: &Mutex<()>) -> MutexGuard<'_, ()> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// File access inside a [`Library::transaction`]. Every read goes to disk

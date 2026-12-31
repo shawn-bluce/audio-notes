@@ -11,6 +11,7 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -59,6 +60,9 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const MAX_SLEEP: Duration = Duration::from_secs(30);
 /// Lower bound, so a persistent error can't become a busy loop.
 const MIN_SLEEP: Duration = Duration::from_millis(200);
+
+/// Shown when a step ended in a bug.
+const PANICKED: &str = "程序内部出错，请重试。详情见日志";
 
 /// Wait between ASR queries, by time since submission (the Go app's
 /// boundaries): 3 s for the first minute, 10 s until 10 minutes, then 30 s.
@@ -400,7 +404,7 @@ impl Pipeline {
         self.inner.refresh_heartbeats(&plan.heartbeats);
         let n = plan.steps.len();
         for step in plan.steps {
-            self.inner.execute(step);
+            self.inner.execute_safely(&step);
         }
         n
     }
@@ -428,10 +432,11 @@ fn scheduler_loop(inner: Arc<Inner>, rx: mpsc::Receiver<Msg>) {
                 continue;
             }
             let worker = inner.clone();
+            let in_flight = key.clone();
             let spawned = std::thread::Builder::new()
                 .name("pipeline-worker".into())
                 .spawn(move || {
-                    worker.execute(step);
+                    worker.execute_safely(&step);
                     worker.in_flight.lock().unwrap().remove(&key);
                     if let Some(tx) = worker.tx.lock().unwrap().as_ref() {
                         let _ = tx.send(Msg::Wake);
@@ -439,6 +444,7 @@ fn scheduler_loop(inner: Arc<Inner>, rx: mpsc::Receiver<Msg>) {
                 });
             if let Err(e) = spawned {
                 log::error!("spawn pipeline worker: {e}");
+                inner.in_flight.lock().unwrap().remove(&in_flight);
             }
         }
         let now = inner.services.clock.now();
@@ -932,20 +938,37 @@ impl Inner {
 
     // ----- executing -----
 
-    fn execute(&self, step: Step) {
+    /// A bug in a step must not leave its stage "running" forever: it fails,
+    /// so that it can be started again.
+    fn execute_safely(&self, step: &Step) {
+        if catch_unwind(AssertUnwindSafe(|| self.execute(step))).is_ok() {
+            return;
+        }
+        log::error!("{:?} for {} panicked", step.kind, step.rec.id);
+        let failed = catch_unwind(AssertUnwindSafe(|| {
+            self.apply(step, Outcome::Fail(PANICKED.into()))
+        }));
+        match failed {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => log::error!("cannot mark {} as failed: {e}", step.rec.id),
+            Err(_) => log::error!("cannot mark {} as failed: panicked again", step.rec.id),
+        }
+    }
+
+    fn execute(&self, step: &Step) {
         let waiting = self.unsaved.lock().unwrap().remove(&step.key());
         let (outcome, failures) = match waiting {
             Some(u) => (u.outcome, u.failures),
             None => {
                 let outcome = match step.kind {
-                    StepKind::Submit => self.submit(&step),
-                    StepKind::Query => self.query(&step),
-                    StepKind::Summarize => self.summarize(&step),
+                    StepKind::Submit => self.submit(step),
+                    StepKind::Query => self.query(step),
+                    StepKind::Summarize => self.summarize(step),
                 };
                 (outcome, 0)
             }
         };
-        if let Err(e) = self.apply(&step, outcome.clone()) {
+        if let Err(e) = self.apply(step, outcome.clone()) {
             let delay = SAVE_RETRY_DELAYS[failures.min(SAVE_RETRY_DELAYS.len() - 1)];
             log::error!(
                 "commit {:?} for {}: {e}; again in {delay}",

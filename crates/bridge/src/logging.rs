@@ -73,5 +73,18 @@ pub fn init() {
     });
     if log::set_boxed_logger(logger).is_ok() {
         log::set_max_level(level);
+        log_panics();
     }
+}
+
+/// Notes where a panic happened. Its message stays out of the log: it may
+/// quote a transcript.
+fn log_panics() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let at = info.location().map(|l| l.to_string()).unwrap_or_default();
+        let thread = std::thread::current();
+        log::error!("panic in {} at {at}", thread.name().unwrap_or("?"));
+        default(info);
+    }));
 }
