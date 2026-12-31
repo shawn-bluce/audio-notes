@@ -90,7 +90,9 @@ When a transcription or summary finishes on this Mac, you get a notification: �
 
 ## Use with AI tools (MCP)
 
-The app contains `audionotes-mcp`, a [Model Context Protocol](https://modelcontextprotocol.io) server that AI tools start over stdio. It reads the library directly, so the app does not have to be running. For Claude Code:
+The app contains `audionotes-mcp`, a [Model Context Protocol](https://modelcontextprotocol.io) server that AI tools start over stdio. It reads the library directly, so the app does not have to be running.
+
+**设置 → AI** has instructions for Claude Code, Claude Desktop, Codex, Cursor, VS Code / Copilot, Antigravity CLI, opencode, pi, Zed and other tools, with commands and configurations to copy. For Claude Code:
 
 ```bash
 claude mcp add --scope user audionotes -- /Applications/AudioNotes.app/Contents/Helpers/audionotes-mcp
@@ -146,7 +148,7 @@ AUDIO_NOTES_DEV_KEYS=1 AN_APPEARANCE=light AN_SNAPSHOT_DIR=/tmp/snaps AN_SCRIPT=
 
 Available steps (`macos/Sources/AudioNotes/Dev/DevScript.swift`):
 - `snap:NAME` (also writes `NAME-sheet.png` or `NAME-popover.png` when one is open), `state` (prints what the app is showing), `wait:MS`
-- `select:N`, `tab:summary|transcript`, `page:hotwords|settings|recordings`, `search:TEXT`, `focussearch`, `filter:TAG`, `sidebar:on|off`, `size:W,H`, `fullscreen`
+- `select:N`, `tab:summary|transcript`, `page:hotwords|ai|settings|recordings`, `agent:ID` (the AI tool shown on the AI page), `search:TEXT`, `focussearch`, `filter:TAG`, `sidebar:on|off`, `size:W,H`, `fullscreen`
 - `play`, `playfrom:N`, `seek:MS`, `speed`
 - `record`, `pause` (both toggle), `import:a|b`
 - `tag:X`, `rename:X`, `editsentence:N|TEXT`, `exportmd`, `copyall` (prints the start of the text to copy), `auto:on|off`

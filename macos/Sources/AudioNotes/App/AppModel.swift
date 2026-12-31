@@ -3,7 +3,7 @@ import AudioNotesCore
 import Observation
 import SwiftUI
 
-enum Page { case recordings, hotwords, settings }
+enum Page { case recordings, hotwords, ai, settings }
 
 /// A message at the bottom of the window.
 struct Notice: Identifiable, Equatable {
@@ -63,6 +63,8 @@ final class AppModel {
     var hotwordQuery = "" { didSet { addPastedLines() } }
     /// All hotwords as text while they are edited that way.
     var hotwordsText: String?
+    /// The AI tool whose instructions the settings show.
+    var agent = ""
 
     /// Shown by the main window.
     var confirmation: Confirmation?

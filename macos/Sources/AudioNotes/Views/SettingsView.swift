@@ -1,7 +1,8 @@
 import AudioNotesCore
 import SwiftUI
 
-/// The settings and, next to them, the hotwords. Everything is saved at once.
+/// The settings and, next to them, the hotwords and how to connect AI tools.
+/// Everything is saved at once.
 struct SettingsView: View {
     @Environment(AppModel.self) private var app
 
@@ -10,9 +11,13 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 24) {
                 Text("设置").font(.system(size: 26, weight: .bold)).frame(height: 36).accessibilityAddTraits(.isHeader)
                 Segments(
-                    items: [(Page.settings, "通用"), (.hotwords, "热词")],
+                    items: [(Page.settings, "通用"), (.hotwords, "热词"), (.ai, "AI")],
                     selection: Binding(get: { app.page }, set: { app.show($0) }))
-                if app.page == .hotwords { HotwordsView() } else { GeneralSettings() }
+                switch app.page {
+                case .hotwords: HotwordsView()
+                case .ai: AgentsView()
+                default: GeneralSettings()
+                }
             }
             .contentColumn()
             .padding(.top, 8)
@@ -114,7 +119,7 @@ private struct GeneralSettings: View {
 }
 
 /// A titled group of rows.
-private struct Card<Content: View>: View {
+struct Card<Content: View>: View {
     let title: String
     let content: Content
 
@@ -137,7 +142,7 @@ private struct Card<Content: View>: View {
     }
 }
 
-private struct Row<Control: View>: View {
+struct Row<Control: View>: View {
     let title: String
     let note: String?
     let control: Control
@@ -164,7 +169,7 @@ private struct Row<Control: View>: View {
     }
 }
 
-private struct SmallButton: View {
+struct SmallButton: View {
     let title: String
     let action: () -> Void
 

@@ -49,7 +49,10 @@ enum DevScript {
             MainWindow.focusSearch()
             try? await Task.sleep(for: .milliseconds(200))
             say("focussearch \(app.isSearching)")
-        case "page": app.show(arg == "hotwords" ? .hotwords : arg == "settings" ? .settings : .recordings)
+        case "page":
+            let pages: [String: Page] = ["hotwords": .hotwords, "ai": .ai, "settings": .settings]
+            app.show(pages[arg] ?? .recordings)
+        case "agent": app.agent = arg
         case "tab": model?.tab = arg == "transcript" ? .transcript : .summary
         case "record": app.toggleRecording()
         case "pause": app.togglePause()

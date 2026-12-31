@@ -13,6 +13,7 @@
 
 uniffi::setup_scaffolding!("AudioNotesCore");
 
+mod agents;
 mod app;
 mod edits;
 mod keys;
@@ -26,6 +27,7 @@ mod views;
 #[cfg(test)]
 mod tests;
 
+pub use agents::{AgentGuide, GuideStep, Snippet, agent_guides};
 pub use app::{AppCore, AppEvent, AppListener, LibraryState, NoticeKind};
 pub use edits::{HotwordLookup, HotwordsCheck};
 pub use keys::KeyKind;

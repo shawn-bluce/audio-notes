@@ -114,6 +114,8 @@ through "start" flows without billed calls);
   the same and that the disk stays identical.
 - Only MCP messages may go to stdout. Problems with the library are answers of the tools, not reasons to exit.
 - Answers are Chinese text for a model; long ones come in pages (`PAGE_CHARS`), below what clients accept.
+- How to connect each AI tool (settings page "AI") is in `bridge/src/agents.rs`: check a tool's own docs or CLI before
+  changing its command or configuration. The path shown is that of the running app's helper.
 - Try it: `claude mcp add` with `--env AUDIO_NOTES_LIBRARY=…` on a scratch library. `crates/mcp/tests/stdio.rs` drives the
   real program.
 
