@@ -39,6 +39,9 @@ final class RecordingModel {
     }
     struct SpeakerEdit: Equatable {
         let speaker: String
+        /// The sentence whose heading it was opened from; nil for the list
+        /// of speakers.
+        let sentence: UInt32?
         let run: String
         var text: String
     }
@@ -183,8 +186,9 @@ final class RecordingModel {
 
     // MARK: Speakers
 
-    func editSpeaker(_ s: SpeakerInfo) {
-        speakerEdit = SpeakerEdit(speaker: s.id, run: run, text: s.name)
+    func editSpeaker(_ s: SpeakerInfo, at sentence: UInt32? = nil) {
+        guard detail.canEdit else { return }
+        speakerEdit = SpeakerEdit(speaker: s.id, sentence: sentence, run: run, text: s.name)
     }
 
     func cancelSpeakerEdit() { speakerEdit = nil }

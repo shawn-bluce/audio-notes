@@ -54,19 +54,50 @@ private struct SpeakerChip: View {
                     .font(.system(size: 10, weight: .medium))
                     .frame(width: 34, height: 34)
                     .contentShape(.rect)
-                    .popover(isPresented: isEditing, arrowEdge: .bottom) {
-                        SpeakerEditor(model: model, speaker: speaker)
-                    }
+                    .speakerEditor(model, speaker, at: nil)
             }
         }
         .rounded(isOn ? Theme.fill2 : Theme.fill, 17)
+        .onRightClick { model.editSpeaker(speaker) }
+    }
+}
+
+/// The speaker above their sentences. A click opens the editor, like a right
+/// click does.
+private struct SpeakerHeading: View {
+    let model: RecordingModel
+    let sentence: SentenceInfo
+
+    var body: some View {
+        if model.detail.canEdit, let speaker = model.speakers.first(where: { $0.id == sentence.speaker }) {
+            Button {
+                model.editSpeaker(speaker, at: sentence.index)
+            } label: {
+                name.contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .help("修改说话人")
+            .onRightClick { model.editSpeaker(speaker, at: sentence.index) }
+            .speakerEditor(model, speaker, at: sentence.index)
+        } else {
+            name
+        }
     }
 
-    private var isEditing: Binding<Bool> {
-        Binding(
-            get: { model.speakerEdit?.speaker == speaker.id },
-            // Closing it keeps the typed name, like leaving a field does.
-            set: { if !$0, model.speakerEdit?.speaker == speaker.id { model.saveSpeakerName() } })
+    private var name: some View {
+        Text(sentence.label)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(Theme.speaker(sentence.colorIndex))
+    }
+}
+
+extension View {
+    /// The editor, when it was opened from here.
+    fileprivate func speakerEditor(_ model: RecordingModel, _ speaker: SpeakerInfo, at sentence: UInt32?) -> some View {
+        var isOpen: Bool { model.speakerEdit?.speaker == speaker.id && model.speakerEdit?.sentence == sentence }
+        // Closing it keeps the typed name, like leaving a field does.
+        let isPresented = Binding(get: { isOpen }, set: { if !$0, isOpen { model.saveSpeakerName() } })
+        return popover(isPresented: isPresented, arrowEdge: .bottom) { SpeakerEditor(model: model, speaker: speaker) }
     }
 }
 
@@ -148,9 +179,7 @@ private struct SentenceRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if shown.startsTurn, !sentence.label.isEmpty {
-                Text(sentence.label)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.speaker(sentence.colorIndex))
+                SpeakerHeading(model: model, sentence: sentence)
                     .padding(EdgeInsets(top: 14, leading: 64, bottom: 2, trailing: 0))
             }
             HStack(alignment: .top, spacing: 0) {
