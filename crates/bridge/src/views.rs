@@ -489,7 +489,7 @@ fn row(rec: &Recording, pipeline: &Pipeline) -> RecordingRow {
             &sum,
             rec.summary.is_some(),
             pipeline.check_summary(rec),
-            ["总结中", "重新总结…", "开始总结…"],
+            ["总结中", "重跑…", "开始总结…"],
         ),
     }
 }
@@ -724,7 +724,7 @@ fn detail(
             &rec.job.summary,
             rec.summary.is_some(),
             pipeline.check_summary(rec),
-            ["总结中", "重新总结", "开始总结"],
+            ["总结中", "重跑", "开始总结"],
         ),
         summary: summary_info(rec, &suggester),
         fixes: rec

@@ -95,6 +95,9 @@ enum DevScript {
             guard let id = model?.id else { return }
             switch arg {
             case "summary": app.askSummary(id)
+            case "rerunall":
+                app.askSummary(id)
+                app.recording?.rerunsAll = true
             case "delete": app.askDelete(id)
             default: app.transcribe(id)
             }

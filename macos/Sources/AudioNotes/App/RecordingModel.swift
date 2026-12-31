@@ -20,7 +20,10 @@ final class RecordingModel {
     // Choices for the next summary.
     var template: String
     var context: String
-    var showsSummaryOptions = false
+    /// The choices for doing it again.
+    var showsSummaryOptions = false { didSet { rerunsAll = false } }
+    /// Recognize again too, not only summarize.
+    var rerunsAll = false
 
     // Edits in progress.
     var titleDraft: String?

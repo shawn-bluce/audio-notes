@@ -333,11 +333,18 @@ final class AppModel {
         if recording?.detail.summary != nil { recording?.showsSummaryOptions = true }
     }
 
-    /// Starts the summary; returns why it could not.
-    func summarize(_ id: String, context: String, template: String) async -> String? {
+    /// Starts the summary, after recognizing again if `all`; returns why it
+    /// could not.
+    func summarize(_ id: String, context: String, template: String, all: Bool = false) async -> String? {
         let core = core
         do {
-            try await inOrder { try core.runSummary(id: id, context: context, template: template) }
+            try await inOrder {
+                if all {
+                    try core.runBoth(id: id, context: context, template: template)
+                } else {
+                    try core.runSummary(id: id, context: context, template: template)
+                }
+            }
             notifier.ensureAuthorized()
             return nil
         } catch {

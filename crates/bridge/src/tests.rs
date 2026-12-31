@@ -256,7 +256,7 @@ fn rows_and_detail() {
     assert_eq!(d.facts.len(), 3);
     assert!(d.facts[0].starts_with("今天 "), "{:?}", d.facts);
     assert_eq!(d.transcription_action.label, "重新识别");
-    assert_eq!(d.summary_action.label, "重新总结");
+    assert_eq!(d.summary_action.label, "重跑");
     assert_eq!((row.group.as_str(), &row.when), ("今天", &d.facts[0]));
     let s = d.summary.unwrap();
     // No headings: one section with both paragraphs.

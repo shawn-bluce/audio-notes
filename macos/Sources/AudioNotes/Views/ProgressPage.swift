@@ -195,7 +195,7 @@ struct ContextField: View {
     private var length: Int { text.unicodeScalars.count }
 }
 
-/// Asked before a summary is written again.
+/// Asked before a summary is written again: what to redo, and how.
 struct SummaryOptions: View {
     @Environment(AppModel.self) private var app
     @Bindable var model: RecordingModel
@@ -204,7 +204,17 @@ struct SummaryOptions: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            TemplatePicker(selection: $model.template)
+            Segments(
+                items: [(false, "只重跑总结"), (true, "全部重跑")], selection: $model.rerunsAll, width: nil, size: 13)
+            Text(
+                model.rerunsAll
+                    ? "重新识别，再重新总结。识别成功后替换转写、校对（说话人名字、“我”的标记、逐句修改）和总结。"
+                    : "转写和校对不变，成功后替换现在的总结。"
+            )
+            .font(.system(size: 13))
+            .foregroundStyle(Theme.sub)
+            .fixedSize(horizontal: false, vertical: true)
+            TemplatePicker(selection: $model.template).padding(.top, 8)
             Text(summaryTemplates().first { $0.id == model.template }?.description ?? "")
                 .font(.system(size: 13))
                 .foregroundStyle(Theme.sub)
@@ -212,9 +222,9 @@ struct SummaryOptions: View {
             ContextField(text: $model.context)
             if let error { Text(error).font(.system(size: 13)).foregroundStyle(Theme.red) }
             HStack {
-                Text("成功后替换现在的总结").font(.system(size: 13)).foregroundStyle(Theme.sub)
+                Text("失败时保留原来的").font(.system(size: 13)).foregroundStyle(Theme.sub)
                 Spacer()
-                Button(action: submit) { PrimaryLabel("重新总结") }
+                Button(action: submit) { PrimaryLabel(model.rerunsAll ? "全部重跑" : "重跑总结") }
                     .buttonStyle(ProminentButton())
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(isStarting)
@@ -228,7 +238,8 @@ struct SummaryOptions: View {
     private func submit() {
         isStarting = true
         Task {
-            error = await app.summarize(model.id, context: model.context, template: model.template)
+            error = await app.summarize(
+                model.id, context: model.context, template: model.template, all: model.rerunsAll)
             isStarting = false
             if error == nil { model.showsSummaryOptions = false }
         }

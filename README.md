@@ -57,11 +57,11 @@ Notes:
 | Import audio | The `+` button above the search field, ⌘O, or drag files into the window. Accepts m4a, aac, mp3, wav, ogg/opus, amr and spx up to 500 MB |
 | Search | ⌘K. Every term must match. Scoring: title 3, summary 2, transcript 1. The tag icon in the search field filters by tag |
 | Rename | Click the title, type, and press Enter. A title you set by hand is never overwritten by the AI |
-| The list | ↑ ↓ to move, space to play. Right-click a recording: 重命名, 开始/重新识别, 生成/重新总结, 删除. ⌃⌘S hides the list; while recording, the controls move to the top left |
+| The list | ↑ ↓ to move, space to play. Right-click a recording: 重命名, 开始/重新识别, 生成总结/重跑, 删除. ⌃⌘S hides the list; while recording, the controls move to the top left |
 | Proofread | 转写 → the ⌄ on a speaker: name, 标记为我, 还原. Point at a sentence and click the pencil to edit it: saved when you click elsewhere, Esc cancels, empty deletes the sentence. Click a time to play from there |
 | Merge speakers | Name a speaker like an existing one (e.g. a second 小明): the app asks whether to merge them into one person. 还原 on a speaker clears its name, "我" and merges; 全部还原 restores every speaker to the recognized result (sentence edits stay) |
 | One speaker's sentences | Click a speaker: only their sentences are shown, and marked on the timeline, with 上一句 / 下一句 and 只播放 TA 说的. Click again for everybody |
-| Recognize and summarize | On a new recording choose a template, add a background note if it helps (participants, project, terms), and click 识别并总结. Later: 重新识别 / 重新总结. 全部识别 above the list recognizes all recordings that never were, one after another; 停止 cancels those that have not started |
+| Recognize and summarize | On a new recording choose a template, add a background note if it helps (participants, project, terms), and click 识别并总结. Later: 重跑 on the summary asks whether to redo only the summary or everything; 重新识别 on the transcript redoes only the recognition. What is there stays until the new result is. 全部识别 above the list recognizes all recordings that never were, one after another; 停止 cancels those that have not started |
 | Export | The share button at the top right: a `.md` file, or the share sheet |
 | Hotwords | 设置 → 热词. Type to find or add (paste several lines to add several), × deletes, 批量编辑 edits all as text. Shared by all your Macs |
 | To-dos | Tick them off in the summary; the time next to one plays what was said. Done is remembered until the summary is written again |
