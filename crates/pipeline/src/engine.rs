@@ -10,7 +10,7 @@
 //! `run_id` (the run_id guard). Tests drive the same logic synchronously.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -48,6 +48,9 @@ pub const LLM_RETRY_DELAYS: [TimeDelta; 3] = [
     TimeDelta::minutes(1),
     TimeDelta::minutes(5),
 ];
+/// Waits before an outcome that could not be written (disk full, no
+/// permission) is written again; the last one repeats.
+const SAVE_RETRY_DELAYS: [TimeDelta; 4] = ASR_RETRY_DELAYS;
 /// A submitted ASR task not finished after this fails.
 pub const ASR_MAX_PROCESSING: TimeDelta = TimeDelta::hours(6);
 /// How long to wait for iCloud to download evicted audio before submitting.
@@ -163,6 +166,9 @@ struct Inner {
     services: Services,
     me: DeviceInfo,
     in_flight: Mutex<HashSet<FlightKey>>,
+    /// Outcomes that could not be written yet. They were paid for: only the
+    /// writing is tried again.
+    unsaved: Mutex<HashMap<FlightKey, Unsaved>>,
     /// None for a pipeline driven by hand (tests).
     tx: Mutex<Option<mpsc::Sender<Msg>>>,
     stopped: AtomicBool,
@@ -209,6 +215,7 @@ impl Pipeline {
                 services,
                 me,
                 in_flight: Mutex::new(HashSet::new()),
+                unsaved: Mutex::new(HashMap::new()),
                 tx: Mutex::new(tx),
                 stopped: AtomicBool::new(false),
                 thread: Mutex::new(None),
@@ -541,6 +548,7 @@ fn refusal(e: StoreError) -> String {
 }
 
 /// How a step ended, to be committed.
+#[derive(Clone)]
 enum Outcome {
     Fail(String),
     Submitted {
@@ -554,6 +562,14 @@ enum Outcome {
         template: SummaryTemplate,
     },
     SummaryError(LlmError),
+}
+
+/// An outcome waiting to be written.
+struct Unsaved {
+    outcome: Outcome,
+    /// How often writing it failed.
+    failures: usize,
+    retry_at: DateTime<Utc>,
 }
 
 /// The step whose outcome is being committed, and how that ended its stage.
@@ -810,6 +826,8 @@ impl Inner {
     fn plan(&self) -> Plan {
         let now = self.now();
         let in_flight = self.in_flight.lock().unwrap().clone();
+        let mut unsaved = self.unsaved.lock().unwrap();
+        let mut held = HashSet::new();
         let mut plan = Plan {
             heartbeats: Vec::new(),
             steps: Vec::new(),
@@ -834,14 +852,19 @@ impl Inner {
                 }
                 // Waits for its turn (see `start_next_queued`), or for the
                 // recognition it will summarize.
+                let key = (rec.id.clone(), kind, stage.run_id.clone());
+                held.insert(key.clone());
                 let waits = match kind {
                     StageKind::Transcription => stage.state == StageState::Queued,
                     StageKind::Summary => rec.job.transcription.state.is_active(),
                 };
-                if waits || in_flight.contains(&(rec.id.clone(), kind, stage.run_id.clone())) {
+                if waits || in_flight.contains(&key) {
                     continue;
                 }
-                let due = stage.next_at.unwrap_or(now);
+                let due = match unsaved.get(&key) {
+                    Some(u) => u.retry_at,
+                    None => stage.next_at.unwrap_or(now),
+                };
                 if due > now {
                     wake_at(due, &mut plan);
                     continue;
@@ -858,6 +881,8 @@ impl Inner {
                 });
             }
         }
+        // Not those a worker is just putting back.
+        unsaved.retain(|key, _| held.contains(key) || in_flight.contains(key));
         plan
     }
 
@@ -908,13 +933,31 @@ impl Inner {
     // ----- executing -----
 
     fn execute(&self, step: Step) {
-        let outcome = match step.kind {
-            StepKind::Submit => self.submit(&step),
-            StepKind::Query => self.query(&step),
-            StepKind::Summarize => self.summarize(&step),
+        let waiting = self.unsaved.lock().unwrap().remove(&step.key());
+        let (outcome, failures) = match waiting {
+            Some(u) => (u.outcome, u.failures),
+            None => {
+                let outcome = match step.kind {
+                    StepKind::Submit => self.submit(&step),
+                    StepKind::Query => self.query(&step),
+                    StepKind::Summarize => self.summarize(&step),
+                };
+                (outcome, 0)
+            }
         };
-        if let Err(e) = self.apply(&step, outcome) {
-            log::error!("commit {:?} for {}: {e}", step.kind, step.rec.id);
+        if let Err(e) = self.apply(&step, outcome.clone()) {
+            let delay = SAVE_RETRY_DELAYS[failures.min(SAVE_RETRY_DELAYS.len() - 1)];
+            log::error!(
+                "commit {:?} for {}: {e}; again in {delay}",
+                step.kind,
+                step.rec.id
+            );
+            let unsaved = Unsaved {
+                outcome,
+                failures: failures + 1,
+                retry_at: self.now() + delay,
+            };
+            self.unsaved.lock().unwrap().insert(step.key(), unsaved);
         }
     }
 

@@ -1211,6 +1211,40 @@ fn summary_discarded_when_transcription_rerun_meanwhile() {
     assert_eq!(rec.meta.title, "录音 2026-11-06 14:30");
 }
 
+// ----- results that cannot be written -----
+
+fn set_writable(dir: &Path, on: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if on { 0o755 } else { 0o555 };
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn unwritable_result_is_kept_and_written_later() {
+    let (_d, mac) = one_mac();
+    let id = mac.add_recording();
+    mac.transcribe(&id, speech());
+    mac.p
+        .run_summary(&id, "", SummaryTemplate::Meeting)
+        .unwrap();
+    let dir = mac.lib.paths().recording(&id);
+    set_writable(&dir, false);
+    assert_eq!(mac.p.run_due(), 1);
+    assert_eq!(mac.p.run_due(), 0, "not again at once");
+    mac.clock.advance(TimeDelta::seconds(10));
+    assert_eq!(mac.p.run_due(), 1);
+    mac.clock.advance(TimeDelta::seconds(29));
+    assert_eq!(mac.p.run_due(), 0, "waits longer each time");
+    assert_eq!(mac.job(&id).summary.state, StageState::Running);
+
+    set_writable(&dir, true);
+    mac.clock.advance(TimeDelta::seconds(1));
+    assert_eq!(mac.p.run_due(), 1);
+    assert_eq!(mac.job(&id).summary.state, StageState::Done);
+    assert!(mac.rec(&id).summary.is_some());
+    assert_eq!(mac.llm.count(), 1, "paid for once");
+}
+
 // ----- lease: two Macs sharing one library -----
 
 fn two_macs() -> (tempfile::TempDir, Mac, Mac) {
