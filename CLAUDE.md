@@ -98,7 +98,8 @@ Rules that keep multi-Mac sync safe:
 - Automation (auto transcribe / summarize) fires only on `meta.origin_device`.
 
 Local-only data: `~/Library/Application Support/AudioNotes/` (`device.json`, `journal/` for
-in-progress recordings, `keys.json` with the API keys, mode 0600, `instance.lock` held by the running app). Logs: `~/Library/Logs/AudioNotes/app.log`.
+in-progress recordings, `keys.json` with the API keys, mode 0600, `instance.lock` held by the running app). Logs: `~/Library/Logs/AudioNotes/app.log`
+(`logs/` in the local data dir when `AUDIO_NOTES_LOCAL` is set).
 Never log, print, export or commit keys. They are not in the Keychain, by the user's decision: with a self-signed
 certificate it asks again after every build. `bridge/src/keys.rs` still moves them out of it, once per Mac.
 

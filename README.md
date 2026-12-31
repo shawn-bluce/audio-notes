@@ -125,7 +125,7 @@ iCloud Drive/AudioNotes/             shared by all Macs
   recordings/<YYYYMMDD-HHMMSS-xxxxxx>/
     audio.m4a  meta.json  transcript.json  edits.json  summary.json  job.json
 ~/Library/Application Support/AudioNotes/   this Mac only: device.json, journal/ (recording in progress)
-~/Library/Logs/AudioNotes/app.log            log
+~/Library/Logs/AudioNotes/app.log            log (debug runs: target/dev-local/logs)
 ```
 
 `CLAUDE.md` describes the file formats and the sync rules: atomic writes, conflict copies, `run_id` guards, and which Mac executes a task. You can edit the files by hand. The app watches the folder and picks up changes within a few seconds.

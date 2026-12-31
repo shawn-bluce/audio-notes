@@ -1,5 +1,5 @@
 //! Minimal logger: stderr plus `~/Library/Logs/AudioNotes/app.log` (rotated
-//! at 5 MB). Never log API keys or transcript contents.
+//! at 5 MB; in `$AUDIO_NOTES_LOCAL/logs` for a development run). Never log API keys or transcript contents.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -40,6 +40,9 @@ impl Log for Logger {
 }
 
 pub fn log_dir() -> PathBuf {
+    if let Some(local) = std::env::var_os(an_store::paths::LOCAL_ENV) {
+        return PathBuf::from(local).join("logs");
+    }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"));
