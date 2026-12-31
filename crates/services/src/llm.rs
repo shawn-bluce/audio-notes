@@ -30,12 +30,16 @@ use crate::http;
 /// Production endpoint.
 pub const DEFAULT_BASE_URL: &str = "https://api.deepseek.com";
 /// Bounds one answer, reasoning included. A 3-minute meeting took ~2.5k
-/// tokens with effort "low"; the headroom is for hour-long recordings.
-const MAX_OUTPUT_TOKENS: u32 = 16384;
+/// tokens with effort "low"; the headroom is for recordings of several hours
+/// with effort "max". Only what is written costs money, not the limit.
+const MAX_OUTPUT_TOKENS: u32 = 65536;
 /// Bounds what is read back; a summary is a few KB.
 const MAX_RESPONSE_BYTES: u64 = 4 << 20;
-/// Upper bound for one summarize call (the Go app's value).
-const CALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// Upper bound for one summarize call: time for a very long answer. Giving
+/// up early means paying for it again.
+const CALL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// `incomplete_details.reason` of an answer that got too long.
+const TOO_LONG: &str = "max_output_tokens";
 /// Name of the json_schema in `text.format`.
 const SCHEMA_NAME: &str = "audio_note_summary";
 
@@ -96,12 +100,14 @@ pub enum LlmError {
 impl LlmError {
     /// Whether trying again later could succeed. API errors: rate limits
     /// (429) and server errors (5xx) only; other 4xx (bad key, bad request,
-    /// no balance) stay wrong. Everything that is not an API error --
+    /// no balance) stay wrong, and an answer that got too long would again.
+    /// Everything that is not an API error --
     /// network, and also a failed / incomplete / malformed answer -- is
     /// retryable, as in the Go app: the model is not deterministic.
     pub fn is_retryable(&self) -> bool {
         match self {
             LlmError::Api { http_status, .. } => *http_status == 429 || *http_status >= 500,
+            LlmError::Incomplete { reason } => reason != TOO_LONG,
             _ => true,
         }
     }
@@ -131,6 +137,10 @@ impl fmt::Display for LlmError {
             LlmError::Network(e) => write!(f, "无法连接 DeepSeek：{e}"),
             LlmError::BadResponse(e) => write!(f, "DeepSeek 的响应无法解析：{e}"),
             LlmError::Failed { code, message } => write!(f, "DeepSeek 生成失败：{code} {message}"),
+            LlmError::Incomplete { reason } if reason == TOO_LONG => write!(
+                f,
+                "思考和总结加起来超过了长度上限，没有写完。可以在设置里降低“推理强度”再重试"
+            ),
             LlmError::Incomplete { reason } => write!(f, "DeepSeek 的回答不完整（{reason}）"),
             LlmError::UnexpectedStatus(s) => write!(f, "DeepSeek 返回了未知状态 {s:?}"),
             LlmError::BadAnswer(e) => write!(f, "DeepSeek 的回答不符合要求：{e}"),
@@ -562,8 +572,15 @@ mod tests {
                 200,
                 r#"{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}"#
                     .into(),
+                false,
+                "推理强度",
+            ),
+            (
+                "stopped",
+                200,
+                r#"{"status":"incomplete","incomplete_details":{"reason":"other"}}"#.into(),
                 true,
-                "max_output_tokens",
+                "other",
             ),
             (
                 "failed + error",
