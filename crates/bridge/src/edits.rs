@@ -135,8 +135,8 @@ impl AppCore {
 
     // ----- stages -----
 
-    /// Starts (or reruns) speech recognition. A rerun deletes proofreading
-    /// and the summary.
+    /// Starts (or reruns) speech recognition. A rerun that succeeds replaces
+    /// proofreading and the summary.
     pub fn run_transcription(&self, id: String) -> AppResult<()> {
         let (_, pipeline) = self.inner.ready()?;
         pipeline.run_transcription(&id).map_err(AppError::new)
@@ -162,6 +162,12 @@ impl AppCore {
         pipeline
             .run_both(&id, &context, template)
             .map_err(AppError::new)
+    }
+
+    /// Forgets that a rerun failed.
+    pub fn dismiss_failed_rerun(&self, id: String) -> AppResult<()> {
+        let (_, pipeline) = self.inner.ready()?;
+        pipeline.dismiss_failed_rerun(&id).map_err(AppError::new)
     }
 
     /// Queues every recording that was never recognized.

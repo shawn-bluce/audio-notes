@@ -199,6 +199,32 @@ pub struct Stage {
     /// arrived once `submitted_at` is set.
     pub task_id: String,
     pub submitted_at: Option<DateTime<Utc>>,
+    /// While a rerun has no result yet: the run whose result is still there.
+    pub kept_run: String,
+}
+
+impl Stage {
+    /// The run whose result counts; "" for none. A rerun that is under way
+    /// or failed does not take the earlier result away.
+    pub fn result_run(&self) -> &str {
+        if self.state == StageState::Done {
+            &self.run_id
+        } else {
+            &self.kept_run
+        }
+    }
+
+    /// The stage as it was before the current run.
+    pub fn without_run(&self) -> Stage {
+        match self.result_run() {
+            "" => Stage::default(),
+            run => Stage {
+                state: StageState::Done,
+                run_id: run.to_string(),
+                ..Default::default()
+            },
+        }
+    }
 }
 
 /// `job.json`.

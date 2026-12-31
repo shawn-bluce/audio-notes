@@ -278,8 +278,10 @@ impl Pipeline {
         )
     }
 
-    /// Starts (or reruns) speech recognition on this Mac. A rerun deletes the
-    /// summary and resets its stage, in the same transaction. Taking over a
+    /// Starts (or reruns) speech recognition on this Mac. When a rerun
+    /// succeeds, its transcript replaces the old one, and the proofreading
+    /// and summary that belonged to it are gone. Until then, and when it
+    /// fails, everything stays. Taking over a
     /// stage interrupted on another Mac is just a rerun. On refusal returns
     /// the Chinese reason.
     pub fn run_transcription(&self, id: &str) -> Result<(), String> {
@@ -326,6 +328,23 @@ impl Pipeline {
     /// `None` when no queue is being worked on here.
     pub fn queue_progress(&self) -> Option<QueueProgress> {
         self.inner.queue_progress()
+    }
+
+    /// Forgets a rerun that failed or was interrupted: what there was before
+    /// it is simply done again.
+    pub fn dismiss_failed_rerun(&self, id: &str) -> Result<(), String> {
+        let (me, now) = (&self.inner.me, self.now());
+        self.library()
+            .transaction(id, |t| {
+                let mut job = t.read_job()?;
+                for stage in [&mut job.transcription, &mut job.summary] {
+                    if !stage.kept_run.is_empty() && !stage_view(stage, me, now).is_active() {
+                        *stage = stage.without_run();
+                    }
+                }
+                t.write_job(&job)
+            })
+            .map_err(refusal)
     }
 
     /// Saves `context` (the optional background note, ≤1000 chars) and the
@@ -470,8 +489,9 @@ fn scheduler_loop(inner: Arc<Inner>, rx: mpsc::Receiver<Msg>) {
     log::info!("pipeline scheduler stopped");
 }
 
-/// A fresh run of a stage held by `me`.
-fn new_stage(me: &DeviceInfo, now: DateTime<Utc>) -> Stage {
+/// A fresh run of a stage held by `me`. The result of `before` stays until
+/// this run has one.
+fn new_stage(me: &DeviceInfo, now: DateTime<Utc>, before: &Stage) -> Stage {
     Stage {
         state: StageState::Running,
         error: String::new(),
@@ -485,21 +505,22 @@ fn new_stage(me: &DeviceInfo, now: DateTime<Utc>) -> Stage {
         next_at: None,
         task_id: String::new(),
         submitted_at: None,
+        kept_run: before.result_run().to_string(),
     }
 }
 
 /// Like [`new_stage`], but it waits for its turn.
-fn queued_stage(me: &DeviceInfo, now: DateTime<Utc>) -> Stage {
+fn queued_stage(me: &DeviceInfo, now: DateTime<Utc>, before: &Stage) -> Stage {
     Stage {
         state: StageState::Queued,
-        ..new_stage(me, now)
+        ..new_stage(me, now, before)
     }
 }
 
 /// Recognition did not lead anywhere: a summary waiting for it won't come.
 fn drop_waiting_summary(job: &mut JobFile) {
     if job.summary.state == StageState::Queued {
-        job.summary = Stage::default();
+        job.summary = job.summary.without_run();
     }
 }
 
@@ -628,6 +649,7 @@ fn set_done(s: &mut Stage) {
     s.state = StageState::Done;
     s.error.clear();
     s.next_at = None;
+    s.kept_run.clear();
 }
 
 impl Inner {
@@ -666,17 +688,15 @@ impl Inner {
             .transaction(id, |t| {
                 let mut job = t.read_job()?;
                 transcription_rules(&job, key, &self.me, now).map_err(StoreError::Invalid)?;
-                job.transcription = new_stage(&self.me, now);
-                // The summary described the old transcript.
-                job.summary = match &summarize {
-                    Some((context, template)) => {
-                        save_choices(t, context, *template)?;
-                        queued_stage(&self.me, now)
-                    }
-                    None => Stage::default(),
-                };
+                job.transcription = new_stage(&self.me, now, &job.transcription);
+                if let Some((context, template)) = &summarize {
+                    save_choices(t, context, *template)?;
+                    job.summary = queued_stage(&self.me, now, &job.summary);
+                } else if job.summary.state.is_active() {
+                    // Interrupted on another Mac.
+                    job.summary = job.summary.without_run();
+                }
                 t.write_job(&job)?;
-                t.remove_summary()?;
                 log::info!(
                     "transcription of {id} started, run {}",
                     job.transcription.run_id
@@ -698,11 +718,11 @@ impl Inner {
         self.lib
             .transaction(id, |t| {
                 let mut job = t.read_job()?;
-                let run = &job.transcription.run_id;
+                let run = job.transcription.result_run();
                 let text = match t.read_transcript()? {
-                    Some(tr) if !run.is_empty() && tr.run_id == *run => {
+                    Some(tr) if !run.is_empty() && tr.run_id == run => {
                         let edits = t.read_edits()?;
-                        let edits = if edits.transcript_run == *run {
+                        let edits = if edits.transcript_run == run {
                             edits
                         } else {
                             Default::default()
@@ -714,7 +734,7 @@ impl Inner {
                 };
                 summary_rules(&job, text, key, &self.me, now).map_err(StoreError::Invalid)?;
                 save_choices(t, &context, template)?;
-                job.summary = new_stage(&self.me, now);
+                job.summary = new_stage(&self.me, now, &job.summary);
                 t.write_job(&job)?;
                 log::info!("summary of {id} started, run {}", job.summary.run_id);
                 Ok(())
@@ -743,7 +763,7 @@ impl Inner {
                     return Ok(false);
                 }
                 transcription_rules(&job, true, &self.me, now).map_err(StoreError::Invalid)?;
-                job.transcription = queued_stage(&self.me, now);
+                job.transcription = queued_stage(&self.me, now, &job.transcription);
                 t.write_job(&job)?;
                 Ok(true)
             });
@@ -772,7 +792,7 @@ impl Inner {
             let r = self.commit(&rec.id, StageKind::Transcription, run, |_, job| {
                 // It may have started meanwhile.
                 if job.transcription.state == StageState::Queued {
-                    job.transcription = Stage::default();
+                    job.transcription = job.transcription.without_run();
                 }
                 Ok(())
             });
@@ -867,7 +887,9 @@ impl Inner {
                 held.insert(key.clone());
                 let waits = match kind {
                     StageKind::Transcription => stage.state == StageState::Queued,
-                    StageKind::Summary => rec.job.transcription.state.is_active(),
+                    StageKind::Summary => {
+                        stage.state == StageState::Queued && rec.job.transcription.state.is_active()
+                    }
                 };
                 if waits || in_flight.contains(&key) {
                     continue;
@@ -1058,10 +1080,7 @@ impl Inner {
 
     fn summarize(&self, step: &Step) -> Outcome {
         let rec = &step.rec;
-        let tr = rec
-            .transcript
-            .as_ref()
-            .filter(|_| rec.job.transcription.state == StageState::Done);
+        let tr = rec.transcript.as_ref();
         let view = rec.transcript_view().filter(|v| !v.is_empty());
         let (Some(tr), Some(view)) = (tr, view) else {
             return Outcome::Fail("没有可总结的文字".into());
@@ -1233,6 +1252,8 @@ impl Inner {
                 raw: result.raw,
             })?;
             set_done(&mut job.transcription);
+            // It described the old transcript.
+            t.remove_summary()?;
             log::info!("transcription of {} done: {n} utterances", c.id);
             let mut meta = t.read_meta()?;
             if meta.duration_ms == 0
@@ -1260,9 +1281,7 @@ impl Inner {
         template: SummaryTemplate,
     ) -> Result<bool, StoreError> {
         let r = self.commit(c.id, c.kind, c.run, |t, job| {
-            if job.transcription.state != StageState::Done
-                || job.transcription.run_id != transcript_run
-            {
+            if job.transcription.result_run() != transcript_run {
                 log::info!("summary of {} was for an old transcript; discarded", c.id);
                 return Err(StoreError::Stale);
             }
@@ -1304,6 +1323,7 @@ impl Inner {
     ) -> bool {
         let asked = job.summary.state == StageState::Queued && self.holds(&job.summary);
         if !asked {
+            job.summary = Stage::default();
             return self.maybe_auto_summarize(id, origin, speech, job, now);
         }
         if !speech || self.services.llm_key().is_none() {
@@ -1311,7 +1331,7 @@ impl Inner {
             job.summary = Stage::default();
             return false;
         }
-        job.summary = new_stage(&self.me, now);
+        job.summary = new_stage(&self.me, now, &Stage::default());
         log::info!("summary of {id} started, run {}", job.summary.run_id);
         true
     }
@@ -1335,10 +1355,7 @@ impl Inner {
             log::info!("auto summary of {id} skipped: no DeepSeek key");
             return false;
         }
-        if stage_view(&job.summary, &self.me, now).is_active() {
-            return false;
-        }
-        job.summary = new_stage(&self.me, now);
+        job.summary = new_stage(&self.me, now, &Stage::default());
         log::info!("auto summary of {id} started, run {}", job.summary.run_id);
         true
     }

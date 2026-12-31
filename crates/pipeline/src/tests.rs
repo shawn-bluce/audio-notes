@@ -697,27 +697,96 @@ fn missing_key_refused_by_pipeline() {
     assert!(mac.p.check_transcription(&mac.rec(&id)).is_err());
 }
 
-#[test]
-fn rerun_transcription_deletes_summary_keeps_context() {
-    let (_d, mac) = one_mac();
+/// Recognized, proofread and summarized.
+fn finished(mac: &Mac) -> String {
     let id = mac.add_recording();
     mac.transcribe(&id, speech());
+    mac.lib
+        .update_edits(&id, |e| {
+            e.speaker_names.insert("1".into(), "老张".into());
+            Ok(())
+        })
+        .unwrap();
     mac.p
         .run_summary(&id, "讨论鲲穹项目", SummaryTemplate::Meeting)
         .unwrap();
     assert_eq!(mac.p.run_due(), 1);
-    let rec = mac.rec(&id);
-    assert_eq!(rec.job.summary.state, StageState::Done);
-    assert!(rec.summary.is_some());
-    assert!(summary_path(&mac, &id).exists());
+    assert!(mac.rec(&id).summary.is_some());
+    id
+}
 
+/// Transcript, names and summary are all there.
+fn assert_complete(mac: &Mac, id: &str) {
+    let rec = mac.rec(id);
+    assert!(rec.transcript.is_some());
+    assert_eq!(rec.edits.speaker_names["1"], "老张");
+    assert!(rec.summary.is_some());
+}
+
+#[test]
+fn recognizing_again_replaces_everything_once_it_succeeds() {
+    let (_d, mac) = one_mac();
+    let id = finished(&mac);
+    mac.asr.push_query(Ok(speech()));
     mac.p.run_transcription(&id).unwrap();
+    assert_complete(&mac, &id);
+    assert!(mac.lib.update_edits(&id, |_| Ok(())).is_err());
+    mac.p.run_due();
+    assert_complete(&mac, &id);
+
+    mac.clock.advance(TimeDelta::seconds(3));
+    mac.p.run_due();
     let rec = mac.rec(&id);
+    assert_eq!(rec.job.transcription.state, StageState::Done);
+    assert!(rec.transcript.is_some());
+    assert_eq!(rec.edits, EditsFile::default());
     assert_eq!(rec.job.summary, Stage::default());
-    assert!(rec.summary.is_none());
-    assert!(!summary_path(&mac, &id).exists());
-    assert_eq!(rec.job.transcription.state, StageState::Running);
+    assert!(rec.summary.is_none() && !summary_path(&mac, &id).exists());
     assert_eq!(rec.meta.summary_context, "讨论鲲穹项目");
+}
+
+#[test]
+fn failed_recognition_keeps_what_was_there() {
+    let (_d, mac) = one_mac();
+    let id = finished(&mac);
+    for both in [false, true] {
+        mac.asr.push_submit(Err(auth_err()));
+        if both {
+            mac.p.run_both(&id, "", SummaryTemplate::Memo).unwrap();
+        } else {
+            mac.p.run_transcription(&id).unwrap();
+        }
+        mac.p.run_due();
+        assert_eq!(mac.job(&id).transcription.state, StageState::Failed);
+        assert_complete(&mac, &id);
+    }
+    // The transcript can be worked with, and the failure put away.
+    mac.lib.update_edits(&id, |_| Ok(())).unwrap();
+    mac.p.run_summary(&id, "", SummaryTemplate::Memo).unwrap();
+    assert_eq!(mac.p.run_due(), 1);
+    assert_eq!(mac.job(&id).summary.state, StageState::Done);
+    mac.p.dismiss_failed_rerun(&id).unwrap();
+    assert_eq!(mac.job(&id).transcription.state, StageState::Done);
+    assert_complete(&mac, &id);
+}
+
+#[test]
+fn failed_summary_keeps_the_old_one() {
+    let (_d, mac) = one_mac();
+    let id = finished(&mac);
+    let old = mac.rec(&id).summary.clone();
+    // Failing twice does not lose it either.
+    for _ in 0..2 {
+        mac.llm.push(Err(LlmError::Api {
+            http_status: 402,
+            message: String::new(),
+        }));
+        mac.p.run_summary(&id, "", SummaryTemplate::Memo).unwrap();
+        assert_eq!(mac.rec(&id).summary, old);
+        mac.p.run_due();
+        assert_eq!(mac.job(&id).summary.state, StageState::Failed);
+        assert_eq!(mac.rec(&id).summary, old);
+    }
 }
 
 // ----- transcription -----

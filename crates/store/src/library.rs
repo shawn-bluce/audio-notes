@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 use an_core::export::ExportNote;
 use an_core::search::SearchDoc;
 use an_core::{TranscriptView, Utterance};
-use chrono::{DateTime, FixedOffset, Local};
+use chrono::{DateTime, FixedOffset, Local, Utc};
 use serde::Deserialize;
 
 use crate::atomic::{cleanup_temp, copy_atomic, is_temp_name, write_atomic, write_json};
@@ -20,6 +20,7 @@ use crate::device::DeviceInfo;
 use crate::download::is_dataless;
 use crate::model::*;
 use crate::paths::{LibraryPaths, OpenError};
+use crate::stage::stage_view;
 
 pub const META: &str = "meta.json";
 pub const TRANSCRIPT: &str = "transcript.json";
@@ -59,7 +60,8 @@ pub struct Recording {
     pub meta: Meta,
     pub job: JobFile,
     pub audio: Option<PathBuf>,
-    /// Present only when it belongs to the current transcription run.
+    /// Present only when it belongs to the run that counts (see
+    /// [`Stage::result_run`]).
     pub transcript: Option<Arc<TranscriptData>>,
     /// Proofreading for the current run (empty when none or stale).
     pub edits: EditsFile,
@@ -458,9 +460,12 @@ impl Library {
     ) -> StoreResult<()> {
         self.transaction(id, |t| {
             let job = t.read_job()?;
-            let run = job.transcription.run_id;
-            if run.is_empty() || job.transcription.state != StageState::Done {
+            let run = job.transcription.result_run().to_string();
+            if run.is_empty() {
                 return Err(StoreError::Invalid("转写尚未完成，不能校对".into()));
+            }
+            if stage_view(&job.transcription, &self.device, Utc::now()).is_active() {
+                return Err(StoreError::Invalid("正在重新识别，完成后再修改".into()));
             }
             let mut e = t.read_edits()?;
             if e.transcript_run != run {
@@ -609,7 +614,7 @@ pub(crate) fn read_recording(id: &str, dir: &Path, files: &[FileEntry]) -> Optio
     };
     let job: JobFile = read_or_note(path_of(JOB), &mut corrupt).unwrap_or_default();
     // Files of another run do not belong to this transcript.
-    let run = &job.transcription.run_id;
+    let run = job.transcription.result_run();
     let current_run = |of: &str| !run.is_empty() && of == run;
     let transcript = read_or_note(path_of(TRANSCRIPT), &mut corrupt)
         .filter(|t: &TranscriptData| current_run(&t.run_id))
@@ -617,8 +622,9 @@ pub(crate) fn read_recording(id: &str, dir: &Path, files: &[FileEntry]) -> Optio
     let edits = read_or_note(path_of(EDITS), &mut corrupt)
         .filter(|e: &EditsFile| current_run(&e.transcript_run))
         .unwrap_or_default();
-    let mut summary = read_or_note(path_of(SUMMARY), &mut corrupt)
-        .filter(|s: &SummaryFile| current_run(&s.transcript_run) && s.run_id == job.summary.run_id);
+    let mut summary = read_or_note(path_of(SUMMARY), &mut corrupt).filter(|s: &SummaryFile| {
+        current_run(&s.transcript_run) && s.run_id == job.summary.result_run()
+    });
     if !edits.fixes.is_empty() {
         let fixed = |text: &str| an_core::fix::apply(text, &edits.fixes);
         if !meta.title_manual {

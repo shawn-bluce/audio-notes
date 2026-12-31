@@ -212,7 +212,7 @@ struct SummaryOptions: View {
             ContextField(text: $model.context)
             if let error { Text(error).font(.system(size: 13)).foregroundStyle(Theme.red) }
             HStack {
-                Text("现在的总结会被替换").font(.system(size: 13)).foregroundStyle(Theme.sub)
+                Text("成功后替换现在的总结").font(.system(size: 13)).foregroundStyle(Theme.sub)
                 Spacer()
                 Button(action: submit) { PrimaryLabel("重新总结") }
                     .buttonStyle(ProminentButton())

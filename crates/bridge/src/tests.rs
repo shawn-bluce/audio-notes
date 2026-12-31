@@ -668,6 +668,46 @@ fn progress_of_a_new_recording() {
 }
 
 #[test]
+fn a_failed_rerun_is_reported_above_the_old_results() {
+    let a = app();
+    let id = a.add("周会");
+    assert_eq!(a.detail(&id).rerun, None);
+    let set = |state, error: &str| {
+        a.lib()
+            .transaction(&id, |t| {
+                let mut job = t.read_job()?;
+                job.transcription = Stage {
+                    state,
+                    error: error.into(),
+                    kept_run: "run1".into(),
+                    holder: Some(an_store::Holder {
+                        device_id: a.lib().device().id.clone(),
+                        device_name: "x".into(),
+                    }),
+                    // Nothing runs it.
+                    next_at: Some(chrono::Utc::now() + chrono::TimeDelta::hours(1)),
+                    ..Default::default()
+                };
+                t.write_job(&job)
+            })
+            .unwrap();
+        a.detail(&id)
+    };
+    let d = set(StageState::Running, "");
+    let r = d.rerun.unwrap();
+    assert!(!r.is_error && !r.can_dismiss, "{r:?}");
+    assert!(d.transcript.is_some() && d.summary.is_some() && !d.can_edit);
+
+    let d = set(StageState::Failed, "Key 无效");
+    let r = d.rerun.unwrap();
+    assert!(r.is_error && r.text.contains("Key 无效"), "{r:?}");
+    assert!(d.can_edit && d.summary_action.enabled);
+    assert_eq!(d.progress.next, NextStep::Summarize);
+    a.core.dismiss_failed_rerun(id.clone()).unwrap();
+    assert_eq!(a.detail(&id).rerun, None);
+}
+
+#[test]
 fn the_queue_is_counted_and_reported() {
     let a = app();
     assert_eq!(a.core.queue(), None);

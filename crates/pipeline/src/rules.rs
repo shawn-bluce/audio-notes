@@ -101,6 +101,8 @@ pub(crate) fn summary_rules(
     match stage_view(&job.transcription, me, now) {
         StageView::Done => {}
         v if v.is_active() => return Err("语音识别还没有完成".into()),
+        // A rerun that led nowhere: there still is a transcript.
+        _ if !job.transcription.result_run().is_empty() => {}
         _ => return Err("请先完成语音识别".into()),
     }
     if !has_text {

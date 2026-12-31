@@ -306,7 +306,7 @@ final class AppModel {
 
     // MARK: Operations on a recording
 
-    /// Starts recognition; asks first when that deletes existing results.
+    /// Starts recognition; asks first when that replaces existing results.
     func transcribe(_ id: String) {
         guard let row = row(id) else { return }
         let run: @MainActor () -> Void = { [self] in
@@ -322,7 +322,7 @@ final class AppModel {
         guard row.hasResults else { return run() }
         confirmation = Confirmation(
             title: "重新识别？",
-            message: "会删除现有的转写校对（说话人名字、“我”的标记、逐句修改）和 AI 总结。",
+            message: "识别成功后，现有的转写、校对（说话人名字、“我”的标记、逐句修改）和 AI 总结会被替换。识别失败时都会保留。",
             action: "重新识别", run: run)
     }
 
@@ -358,6 +358,8 @@ final class AppModel {
             notifier.ensureAuthorized()
         }
     }
+
+    func dismissFailedRerun(_ id: String) { write { try $0.dismissFailedRerun(id: id) } }
 
     func recognizeAll() {
         write {

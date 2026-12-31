@@ -68,7 +68,8 @@ recordings/<id>/  id = YYYYMMDD-HHMMSS-xxxxxx (local time + random), never renam
                   template; headings[] (one per paragraph), action_items[].at ("2:01")
   job.json        {transcription: Stage, summary: Stage}
                   Stage = state idle|queued|running|done|failed, error, run_id, holder
-                  {device_id, device_name}, heartbeat_at, attempts, next_at, task_id, submitted_at
+                  {device_id, device_name}, heartbeat_at, attempts, next_at, task_id, submitted_at,
+                  kept_run (while a rerun has no result: the run whose result still counts)
   .owner          only while a folder is being created (device id); orphan cleanup uses it
 ```
 
@@ -88,7 +89,8 @@ Rules that keep multi-Mac sync safe:
 - Split files by writer: user edits touch `meta.json` / `edits.json`; background work touches
   `transcript.json` / `summary.json` / `job.json`.
 - `job.json`'s run ids are the source of truth. A transcript/edits/summary file whose run id
-  doesn't match is treated as absent (`Library::load_dir`). Pipeline result writes re-read
+  doesn't match is treated as absent (`Library::load_dir`). The one that counts is `Stage::result_run()`:
+  a rerun keeps the old results until it succeeds. Pipeline result writes re-read
   `job.json` inside `Library::transaction` and drop stale results.
 - iCloud conflict copies (`meta 2.json`) are resolved on scan/reload: newest mtime wins.
 - A stage held by another Mac with a heartbeat < 5 min is "running there"; older is

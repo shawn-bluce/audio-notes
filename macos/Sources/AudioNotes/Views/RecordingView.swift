@@ -24,6 +24,7 @@ struct RecordingView: View {
                                     .padding(.top, 8)
                             }
                             if model.isNote { tabs.padding(.top, 24) }
+                            if let rerun = model.detail.rerun { RerunLine(id: model.id, rerun: rerun) }
                         }
                         .padding(.bottom, model.isNote ? 24 : 32)
                         if model.isNote, model.tab == .transcript {
@@ -72,6 +73,30 @@ struct RecordingView: View {
 
     private func redo(_ action: StageAction, run: @escaping () -> Void) -> some View {
         TextButton(action.label, action: run).disabled(!action.enabled).help(action.reason ?? "")
+    }
+}
+
+/// Above results that are older than the last attempt.
+private struct RerunLine: View {
+    @Environment(AppModel.self) private var app
+    let id: String
+    let rerun: RerunInfo
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(rerun.text)
+                .foregroundStyle(rerun.isError ? Theme.red : Theme.sub)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if rerun.canDismiss {
+                Button("知道了") { app.dismissFailedRerun(id) }.buttonStyle(.plain).foregroundStyle(Theme.blue)
+            }
+        }
+        .font(.system(size: 13))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .rounded(Theme.fill, 14)
+        .padding(.top, 14)
     }
 }
 

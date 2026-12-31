@@ -411,8 +411,16 @@ fn stage(s: &Stage, has_result: bool) -> String {
     match stage_view(s, &nobody, Utc::now()) {
         StageView::Done if !has_result => "已完成，但这台 Mac 上还读不到结果".into(),
         StageView::Done => "已完成".into(),
-        StageView::Failed(e) if !e.is_empty() => format!("失败（{}）", one_line(&e)),
-        v => v.label(),
+        v => {
+            let mut out = match &v {
+                StageView::Failed(e) if !e.is_empty() => format!("失败（{}）", one_line(e)),
+                v => v.label(),
+            };
+            if has_result {
+                out.push_str("，现在读到的是上一次的结果");
+            }
+            out
+        }
     }
 }
 

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use an_core::search::{MatchField, Snippet};
 use an_core::{Suggester, SummaryTemplate};
 use an_pipeline::{Pipeline, StageView};
-use an_store::{Recording, StageState};
+use an_store::Recording;
 
 use crate::transcript::Transcript;
 use crate::{AppCore, AppError, AppResult};
@@ -43,7 +43,7 @@ pub struct RecordingRow {
     /// The most important thing to know; `None` when all is well.
     pub status: Option<StatusText>,
     pub has_summary: bool,
-    /// Rerunning recognition would delete a transcript or a summary.
+    /// Recognizing again would replace a transcript or a summary.
     pub has_results: bool,
     /// A stage is queued or running (deleting abandons it).
     pub active: bool,
@@ -170,6 +170,14 @@ pub struct QueueInfo {
     pub can_stop: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RerunInfo {
+    pub text: String,
+    pub is_error: bool,
+    /// It is over (see [`AppCore::dismiss_failed_rerun`]).
+    pub can_dismiss: bool,
+}
+
 /// Everything about one recording.
 #[derive(Clone, uniffi::Record)]
 pub struct RecordingDetail {
@@ -183,11 +191,13 @@ pub struct RecordingDetail {
     pub duration_ms: u64,
     pub corrupt: Vec<String>,
     pub progress: ProgressInfo,
+    /// A rerun is under way or led nowhere, and what is shown is older.
+    pub rerun: Option<RerunInfo>,
     pub transcription_action: StageAction,
     pub summary_action: StageAction,
     /// `None` without a sentence to show.
     pub transcript: Option<Arc<Transcript>>,
-    /// Proofreading is possible (the transcription is finished).
+    /// Proofreading is possible (recognized, and not being redone).
     pub can_edit: bool,
     pub summary: Option<SummaryInfo>,
     pub fixes: Vec<FixInfo>,
@@ -558,6 +568,12 @@ fn progress(rec: &Recording, pipeline: &Pipeline) -> ProgressInfo {
     let mut recognized = step("识别", "识别中", "识别失败", &asr);
     let mut summarized = step("总结", "总结中", "总结失败", &sum);
     let speech = an_pipeline::has_text(rec);
+    // Also when a rerun failed: there still is a transcript to work with.
+    let recognized_before = speech && !asr.is_active();
+    if recognized_before {
+        recognized.state = "已完成".into();
+        recognized.look = StepLook::Done;
+    }
     if matches!(asr, V::Done) && rec.transcript.is_none() {
         recognized.state = "等待 iCloud 同步".into();
         recognized.look = StepLook::Waiting;
@@ -573,7 +589,7 @@ fn progress(rec: &Recording, pipeline: &Pipeline) -> ProgressInfo {
         summarized.look = StepLook::Waiting;
     }
 
-    let next = if matches!(asr, V::Done) && speech {
+    let next = if recognized_before {
         NextStep::Summarize
     } else if pipeline.has_llm_key() {
         NextStep::RecognizeAndSummarize
@@ -614,6 +630,57 @@ fn progress(rec: &Recording, pipeline: &Pipeline) -> ProgressInfo {
     }
 }
 
+fn rerun(rec: &Recording, pipeline: &Pipeline) -> Option<RerunInfo> {
+    use StageView as V;
+    let of = |stage: &an_store::Stage, has: bool, what: &str, old: &str| {
+        let info = |text, is_error, can_dismiss| RerunInfo {
+            text,
+            is_error,
+            can_dismiss,
+        };
+        if !has {
+            return None;
+        }
+        match pipeline.stage_view(stage) {
+            V::Idle | V::Done => None,
+            V::Failed(e) => Some(info(
+                format!("重新{what}失败，下面还是{old}。{e}"),
+                true,
+                true,
+            )),
+            v @ V::Interrupted { .. } => Some(info(
+                format!("重新{what}{}，下面还是{old}。", v.label()),
+                true,
+                true,
+            )),
+            V::Queued { here: true, .. } | V::Running { here: true, .. } => Some(info(
+                format!("正在重新{what}，成功后会替换{old}。"),
+                false,
+                false,
+            )),
+            v => Some(info(
+                format!("重新{what}{}，成功后会替换{old}。", v.label()),
+                false,
+                false,
+            )),
+        }
+    };
+    of(
+        &rec.job.transcription,
+        rec.transcript.is_some(),
+        "识别",
+        "原来的转写和总结",
+    )
+    .or_else(|| {
+        of(
+            &rec.job.summary,
+            rec.summary.is_some(),
+            "总结",
+            "原来的总结",
+        )
+    })
+}
+
 fn detail(
     rec: &Recording,
     pipeline: &Pipeline,
@@ -646,6 +713,7 @@ fn detail(
             .map(|c| format!("数据损坏：{}（{}）", c.path.display(), c.error))
             .collect(),
         progress: progress(rec, pipeline),
+        rerun: rerun(rec, pipeline),
         transcription_action: action(
             &rec.job.transcription,
             rec.transcript.is_some(),
@@ -670,7 +738,8 @@ fn detail(
             .collect(),
         // A transcript without a visible sentence means that nothing was said.
         transcript: Transcript::of(rec, suggester).filter(|t| !t.sentences().is_empty()),
-        can_edit: rec.job.transcription.state == StageState::Done,
+        can_edit: rec.transcript.is_some()
+            && !pipeline.stage_view(&rec.job.transcription).is_active(),
         summary_context: rec.meta.summary_context.clone(),
         summary_template: an_core::template::resolve(&rec.meta.summary_template, default_template)
             .id()
